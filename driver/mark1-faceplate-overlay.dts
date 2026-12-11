@@ -1,4 +1,5 @@
 // Mycroft Mark 1 faceplate Arduino on the PL011 UART (GPIO14 TXD, GPIO15 RXD).
+// GPIO22 is the Arduino RESET (active low), as in the firmware's avrdude-gpio.conf.
 // Load after dtoverlay=miniuart-bt, which gives the PL011 to GPIO14/15.
 /dts-v1/;
 /plugin/;
@@ -7,6 +8,18 @@
 	compatible = "brcm,bcm2835";
 
 	fragment@0 {
+		target = <&gpio>;
+		__overlay__ {
+			/* an input with pull-up: the Arduino runs unless the driver pulses the line low */
+			mark1_reset_pins: mark1_reset_pins {
+				brcm,pins = <22>;
+				brcm,function = <0>;
+				brcm,pull = <2>;
+			};
+		};
+	};
+
+	fragment@1 {
 		target = <&uart0>;
 		__overlay__ {
 			status = "okay";
@@ -14,6 +27,9 @@
 			faceplate {
 				compatible = "mycroft,mark1-faceplate";
 				current-speed = <9600>;
+				pinctrl-names = "default";
+				pinctrl-0 = <&mark1_reset_pins>;
+				reset-gpios = <&gpio 22 1>;	/* GPIO_ACTIVE_LOW */
 			};
 		};
 	};

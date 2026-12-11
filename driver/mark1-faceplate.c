@@ -24,6 +24,8 @@
  */
 #include <linux/completion.h>
 #include <linux/ctype.h>
+#include <linux/delay.h>
+#include <linux/gpio/consumer.h>
 #include <linux/input.h>
 #include <linux/ktime.h>
 #include <linux/math64.h>
@@ -51,6 +53,9 @@
 #define VERSION_WAIT_MS	1500
 #define ANSWER_WAIT_MS	1000
 #define KEEPALIVE_MS	10000	/* the thalovant firmware falls back after 15 s */
+#define IDLE_CHECK_MS	30000	/* stock firmware: ask for the version after this long without a line */
+#define RESET_PULSE_MS	100
+#define BOOT_WAIT_MS	3000	/* the firmware prints its banner about 2 s after reset */
 #define FADE_MAX_MS	2000
 #define ICON_SPLIT	31	/* the split point of mycroft-core mouth.py */
 #define LINE_MAX	96
@@ -88,6 +93,9 @@ MODULE_PARM_DESC(boot_mouth, "Boot mouth with boot_animation: random, think, or 
 static uint boot_seed;
 module_param(boot_seed, uint, 0444);
 MODULE_PARM_DESC(boot_seed, "Seed of the boot mouth animation; 0 picks one at random");
+static bool reset_on_hang = true;
+module_param(reset_on_hang, bool, 0644);
+MODULE_PARM_DESC(reset_on_hang, "Pulse the Arduino reset line (reset-gpios) when the firmware stops answering");
 static uint watch_s;
 module_param(watch_s, uint, 0444);
 MODULE_PARM_DESC(watch_s, "Firmware with system.watch: the face sleeps after this many seconds without a command; 0 never");
@@ -212,6 +220,8 @@ struct mk1 {
 	struct mutex lock;		/* the state below and the TX path */
 	struct delayed_work pattern_work;
 	struct delayed_work keepalive_work;
+	struct gpio_desc *reset_gpio;	/* Arduino RESET; an input except during a pulse */
+	unsigned long last_rx;		/* jiffies of the last line from the firmware */
 	const struct mk1_fw *fw;
 	bool quiet;			/* the firmware answers "ok <n>" and does not echo */
 	bool eyes_open;			/* the firmware shows its open eyes, so eyes.fade works */
@@ -1632,6 +1642,25 @@ static ssize_t mouth_anim_rule_store(struct device *dev, struct device_attribute
 	return count;
 }
 
+static int mk1_detect(struct mk1 *fp, unsigned int stock_baud);
+static int mk1_reset(struct mk1 *fp);
+static unsigned int mk1_stock_baud(struct mk1 *fp);
+
+static ssize_t reset_store(struct device *dev, struct device_attribute *attr,
+			   const char *buf, size_t count)
+{
+	struct mk1 *fp = mk1_from_dev(dev);
+	int ret;
+
+	guard(mutex)(&fp->lock);
+	ret = mk1_reset(fp);
+	if (!ret)
+		ret = mk1_detect(fp, mk1_stock_baud(fp));
+	if (!ret && fp->pattern != PAT_OFF)
+		ret = mk1_apply(fp);
+	return ret ?: count;
+}
+
 static ssize_t firmware_show(struct device *dev, struct device_attribute *attr, char *buf)
 {
 	struct mk1 *fp = mk1_from_dev(dev);
@@ -1723,6 +1752,7 @@ static DEVICE_ATTR_RW(mouth);
 static DEVICE_ATTR_RW(mouth_text);
 static DEVICE_ATTR_WO(mouth_icon);
 static DEVICE_ATTR_RO(event);
+static DEVICE_ATTR_WO(reset);
 static DEVICE_ATTR_RO(firmware);
 static DEVICE_ATTR_RO(capabilities);
 static DEVICE_ATTR_RW(mouth_lips);
@@ -1747,6 +1777,7 @@ static struct attribute *mk1_attrs[] = {
 	&dev_attr_mouth_text.attr,
 	&dev_attr_mouth_icon.attr,
 	&dev_attr_event.attr,
+	&dev_attr_reset.attr,
 	&dev_attr_firmware.attr,
 	&dev_attr_capabilities.attr,
 	&dev_attr_mouth_lips.attr,
@@ -1819,6 +1850,7 @@ static size_t mk1_receive_buf(struct serdev_device *serdev, const u8 *data, size
 	struct mk1 *fp = serdev_device_get_drvdata(serdev);
 	bool notify = false;
 
+	WRITE_ONCE(fp->last_rx, jiffies);
 	scoped_guard(spinlock_irqsave, &fp->rx_lock) {
 		for (size_t i = 0; i < count; i++) {
 			char c = data[i];
@@ -1957,27 +1989,80 @@ static int mk1_detect(struct mk1 *fp, unsigned int stock_baud)
 	return ret;
 }
 
-/* Keeps the thalovant firmware on the quiet line, and detects it again when the answers stop. */
+/*
+ * Pulse the Arduino RESET low and wait for the boot banner. The line is an
+ * input again after the pulse, so that avrdude can use it when the driver is
+ * not bound. Called with fp->lock held.
+ */
+static int mk1_reset(struct mk1 *fp)
+{
+	bool banner;
+
+	if (!fp->reset_gpio)
+		return -ENODEV;
+	reinit_completion(&fp->version_done);
+	gpiod_direction_output(fp->reset_gpio, 1);
+	msleep(RESET_PULSE_MS);
+	gpiod_direction_input(fp->reset_gpio);
+	banner = mk1_wait(&fp->version_done, BOOT_WAIT_MS);
+	dev_info(&fp->serdev->dev, "reset the faceplate: %s\n", banner ? "banner seen" : "no banner");
+	return 0;
+}
+
+static unsigned int mk1_stock_baud(struct mk1 *fp)
+{
+	u32 speed = DEFAULT_BAUD;
+
+	of_property_read_u32(fp->serdev->dev.of_node, "current-speed", &speed);
+	return speed;
+}
+
+/* Detect the firmware; when it does not answer, reset it once and detect again. Called with fp->lock held. */
+static int mk1_detect_or_reset(struct mk1 *fp)
+{
+	int ret = mk1_detect(fp, mk1_stock_baud(fp));
+
+	if (ret || fp->version[0] || !reset_on_hang || !fp->reset_gpio)
+		return ret;
+	mk1_reset(fp);
+	ret = mk1_detect(fp, mk1_stock_baud(fp));
+	dev_info(&fp->serdev->dev, "after reset: %s\n", fp->version[0] ? fp->version : "still no answer");
+	return ret;
+}
+
+/*
+ * Checks that the firmware answers: a ping every 10 s on the quiet line, which
+ * also keeps the thalovant firmware from falling back, or a version query on
+ * the stock line after 30 s without a line. After two misses the driver resets
+ * the firmware (reset_on_hang) and detects it again.
+ */
 static void mk1_keepalive(struct work_struct *work)
 {
 	struct mk1 *fp = container_of(to_delayed_work(work), struct mk1, keepalive_work);
-	unsigned int stock_baud = DEFAULT_BAUD;
+	bool ok;
 
-	guard(mutex)(&fp->lock);
-	if (!fp->quiet)
-		return;
-	reinit_completion(&fp->answer_done);
-	if (!mk1_send(fp, "system.ping", 0) && mk1_wait(&fp->answer_done, ANSWER_WAIT_MS))
-		fp->missed_pings = 0;
-	else if (++fp->missed_pings >= 2) {
-		dev_warn(&fp->serdev->dev, "no answers; detecting the firmware again\n");
-		fp->missed_pings = 0;
-		of_property_read_u32(fp->serdev->dev.of_node, "current-speed", &stock_baud);
-		if (!mk1_detect(fp, stock_baud) && fp->pattern != PAT_OFF)
-			mk1_apply(fp);
+	scoped_guard(mutex, &fp->lock) {
+		if (!fp->quiet && time_before(jiffies, READ_ONCE(fp->last_rx) + msecs_to_jiffies(IDLE_CHECK_MS))) {
+			ok = true;
+		} else if (fp->quiet) {
+			reinit_completion(&fp->answer_done);
+			ok = !mk1_send(fp, "system.ping", 0) && mk1_wait(&fp->answer_done, ANSWER_WAIT_MS);
+		} else {
+			reinit_completion(&fp->version_done);
+			ok = !mk1_send(fp, "system.version", 0) && mk1_wait(&fp->version_done, VERSION_WAIT_MS);
+		}
+		if (ok) {
+			fp->missed_pings = 0;
+		} else if (++fp->missed_pings >= 2) {
+			dev_warn(&fp->serdev->dev, "no answers; detecting the firmware again\n");
+			fp->missed_pings = 0;
+			if (reset_on_hang)
+				mk1_reset(fp);
+			if (!mk1_detect(fp, mk1_stock_baud(fp)) && fp->pattern != PAT_OFF)
+				mk1_apply(fp);
+		}
 	}
-	if (fp->quiet || fp->missed_pings)
-		schedule_delayed_work(&fp->keepalive_work, msecs_to_jiffies(KEEPALIVE_MS));
+	schedule_delayed_work(&fp->keepalive_work, msecs_to_jiffies(fp->quiet ? KEEPALIVE_MS : IDLE_CHECK_MS));
 }
 
 /*
@@ -2050,6 +2135,10 @@ static int mk1_probe(struct serdev_device *serdev)
 		return ret;
 
 	of_property_read_u32(dev->of_node, "current-speed", &speed);
+	/* GPIOD_ASIS: the line stays an input until a reset pulse */
+	fp->reset_gpio = devm_gpiod_get_optional(dev, "reset", GPIOD_ASIS);
+	if (IS_ERR(fp->reset_gpio))
+		return dev_err_probe(dev, PTR_ERR(fp->reset_gpio), "reset GPIO\n");
 	serdev_device_set_client_ops(serdev, &mk1_serdev_ops);
 	ret = devm_serdev_device_open(dev, serdev);
 	if (ret)
@@ -2063,7 +2152,7 @@ static int mk1_probe(struct serdev_device *serdev)
 		return dev_err_probe(dev, ret, "cannot set parity\n");
 
 	scoped_guard(mutex, &fp->lock) {
-		ret = mk1_detect(fp, speed);
+		ret = mk1_detect_or_reset(fp);
 		if (!ret && boot_animation) {
 			ret = mk1_boot_mouth(fp);
 			if (!ret)
@@ -2072,8 +2161,7 @@ static int mk1_probe(struct serdev_device *serdev)
 	}
 	if (ret)
 		return dev_err_probe(dev, ret, "cannot write to the faceplate\n");
-	if (fp->quiet)
-		schedule_delayed_work(&fp->keepalive_work, msecs_to_jiffies(KEEPALIVE_MS));
+	schedule_delayed_work(&fp->keepalive_work, msecs_to_jiffies(fp->quiet ? KEEPALIVE_MS : IDLE_CHECK_MS));
 	dev_info(dev, "Mark 1 faceplate, firmware %s %s, %u baud\n", fp->fw->name,
 		 fp->version[0] ? fp->version : "unknown", fp->baud);
 	return 0;
