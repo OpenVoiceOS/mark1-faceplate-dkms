@@ -1,0 +1,3 @@
+lane=session:94e6cf1c-5130-430b-b731-b4ef2df1236f
+task=mark1-faceplate-dkms
+# written by tools/job-dir; safe_rm reads this to prove ownership

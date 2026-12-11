@@ -1,0 +1,33 @@
+#!/bin/sh
+# Usage: mark1-faceplate PATTERN [RRGGBB [PERIOD_MS [VALUE [RRGGBB2]]]]
+#        mark1-faceplate mouth reset|talk|think|listen|smile|faketalk
+#        mark1-faceplate text TEXT
+#        mark1-faceplate stage boot|up|shutdown
+# Waits up to 10 s for the mark1-faceplate driver, then writes its attributes.
+set -eu
+for _ in $(seq 100); do
+	for d in /sys/bus/serial/drivers/mark1-faceplate/*/; do
+		[ -w "${d}pattern" ] && dir=$d && break 2
+	done
+	sleep 0.1
+done
+[ -n "${dir:-}" ] || { echo "mark1-faceplate driver not found" >&2; exit 1; }
+case $1 in
+	mouth) echo "$2" > "${dir}mouth"; exit 0 ;;
+	text) echo "$2" > "${dir}mouth_text"; exit 0 ;;
+	stage)
+		case $2 in
+			boot) echo think > "${dir}mouth"; set -- breathe 0040ff 3000 ;;
+			up)
+				# OVOS can take the face over before this stage; then leave it alone.
+				[ "$(cat "${dir}pattern")" = breathe ] || exit 0
+				echo reset > "${dir}mouth"; set -- solid 706569 ;;
+			shutdown) echo goodbye > "${dir}mouth_text"; set -- breathe ffa000 2000 ;;
+			*) echo "unknown stage $2" >&2; exit 1 ;;
+		esac ;;
+esac
+[ -z "${2:-}" ] || echo "$2" > "${dir}pattern_color"
+[ -z "${3:-}" ] || echo "$3" > "${dir}pattern_period_ms"
+[ -z "${4:-}" ] || echo "$4" > "${dir}pattern_value"
+[ -z "${5:-}" ] || echo "$5" > "${dir}pattern_color2"
+echo "$1" > "${dir}pattern"

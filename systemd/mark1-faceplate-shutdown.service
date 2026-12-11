@@ -1,0 +1,11 @@
+[Unit]
+Description=Mark 1 faceplate shutdown face
+DefaultDependencies=no
+Before=shutdown.target reboot.target halt.target poweroff.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/mark1-faceplate stage shutdown
+
+[Install]
+WantedBy=shutdown.target reboot.target halt.target poweroff.target

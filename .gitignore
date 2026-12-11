@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.egg-info/
+# kernel build output
+*.ko
+*.o
+*.mod
+*.mod.c
+*.dtbo
+.*.cmd
+Module.symvers
+modules.order

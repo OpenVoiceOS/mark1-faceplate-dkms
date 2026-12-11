@@ -1,0 +1,15 @@
+KDIR ?= /lib/modules/$(shell uname -r)/build
+
+all: mark1-faceplate.ko mark1-faceplate.dtbo
+
+mark1-faceplate.ko: mark1-faceplate.c Kbuild
+	$(MAKE) -C $(KDIR) M=$(CURDIR) W=1 modules
+
+mark1-faceplate.dtbo: mark1-faceplate-overlay.dts
+	dtc -@ -I dts -O dtb -o $@ $<
+
+clean:
+	$(MAKE) -C $(KDIR) M=$(CURDIR) clean
+	rm -f mark1-faceplate.dtbo
+
+.PHONY: all clean

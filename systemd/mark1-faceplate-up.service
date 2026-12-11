@@ -1,0 +1,11 @@
+[Unit]
+Description=Mark 1 faceplate idle face after boot
+After=multi-user.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/mark1-faceplate stage up
+
+[Install]
+WantedBy=multi-user.target

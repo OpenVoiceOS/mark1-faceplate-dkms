@@ -1,0 +1,20 @@
+// Mycroft Mark 1 faceplate Arduino on the PL011 UART (GPIO14 TXD, GPIO15 RXD).
+// Load after dtoverlay=miniuart-bt, which gives the PL011 to GPIO14/15.
+/dts-v1/;
+/plugin/;
+
+/ {
+	compatible = "brcm,bcm2835";
+
+	fragment@0 {
+		target = <&uart0>;
+		__overlay__ {
+			status = "okay";
+
+			faceplate {
+				compatible = "mycroft,mark1-faceplate";
+				current-speed = <9600>;
+			};
+		};
+	};
+};
