@@ -8,6 +8,7 @@ The driver gives:
 - The `mouth`, `mouth_text` and `mouth_icon` attributes for the mouth.
 - An input device for the button (`BTN_0`) and the encoder (`REL_DIAL`).
 - Systemd units that show the boot, idle and shutdown faces.
+- The setup of the WM8731 codec (`proto-codec`) as the default ALSA card. See [docs/audio.md](docs/audio.md).
 - The setup of the WM8731 codec (`proto-codec`), as the default ALSA card.
 
 Install: see [docs/install.md](docs/install.md). All documents: [docs/index.md](docs/index.md).

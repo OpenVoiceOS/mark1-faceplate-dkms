@@ -10,3 +10,4 @@ __pycache__/
 .*.cmd
 Module.symvers
 modules.order
+.lane
