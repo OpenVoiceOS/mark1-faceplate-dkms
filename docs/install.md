@@ -1,37 +1,66 @@
 # Install
+<!-- agent-hint
+covers: how to install, test and remove the driver on a Mark 1
+source: driver/install.sh, driver/uninstall.sh, mark1-root.sh
+generated: no
+verify: for s in deps load unload install reload journal uninstall; do grep -q "	$s)" mark1-root.sh || exit 1; done
+see: patterns.md
+-->
 
-[Index](index.md)
+This page tells you how to put the driver, the overlay, the udev rule and the systemd units on a Mark 1.
+
+## Example
+
+```
+$ ls /sys/bus/serial/drivers/mark1-faceplate/
+bind  serial0-0  uevent  unbind
+$ cat /sys/bus/serial/drivers/mark1-faceplate/serial0-0/firmware
+mycroft 1.4.2
+```
 
 ## Requirements
 
 - Raspberry Pi OS (Debian 13) with the headers of the running kernel in `/lib/modules/$(uname -r)/build`.
-- The packages `dkms` and `device-tree-compiler`.
+- The packages `dkms` and `device-tree-compiler`. `mark1-root.sh deps` installs them.
 - The UART set up as in [pins.md](pins.md).
 
 ## Procedure
 
 1. Copy the repository to the Pi.
-2. Build the overlay as a normal user: `make -C driver mark1-faceplate.dtbo`.
-3. Install as root: `sudo sh mark1-root.sh install`.
-4. Reboot.
-5. Make sure that the driver is bound: `ls /sys/bus/serial/drivers/mark1-faceplate/`.
+2. As root, run `sh mark1-root.sh install`.
+3. Reboot.
+4. Make sure that the driver is bound: `ls /sys/bus/serial/drivers/mark1-faceplate/`.
 
-`install.sh` and `uninstall.sh` are idempotent. `install.sh` adds the DKMS module, the overlay, the `dtoverlay` line, a udev rule that gives group `gpio` write access to the attributes, the helper `/usr/local/sbin/mark1-faceplate`, the module options in `/etc/modprobe.d/mark1-faceplate.conf` and three systemd units.
+`install.sh` puts these items on the system:
 
-## Systemd units
+- The DKMS module. DKMS builds it again for each kernel that apt installs.
+- The overlay `mark1-faceplate.dtbo` and its `dtoverlay` line.
+- The udev rule `99-mark1-faceplate.rules`. It gives group `gpio` write access to the attributes.
+- The helper `/usr/local/sbin/mark1-faceplate`.
+- The module options in `/etc/modprobe.d/mark1-faceplate.conf`.
+- The systemd units of [faces.md](faces.md).
+- The audio setup of [audio.md](audio.md).
 
-| Unit | When | Face |
-| :--- | :--- | :--- |
-| `mark1-faceplate-boot.service` | before `sysinit.target` | eyes `solid` grey, then `breathe` blue; the mouth keeps the boot animation of the driver |
-| `mark1-faceplate-up.service` | after `multi-user.target` | eyes `solid` grey, mouth reset (this stops the boot animation); only if the pattern is still `breathe` |
-| `mark1-faceplate-shutdown.service` | at shutdown and reboot | eyes `breathe` amber, mouth text "goodbye" |
+`install.sh` and `uninstall.sh` can run again on an installed system.
 
-At power-off the driver turns the eyes off and clears the mouth.
+## Root steps
 
-## Test without install
+`mark1-root.sh` holds each step that needs root. Run it as root from the repository.
 
-`sudo sh mark1-root.sh load` applies the overlay at runtime and loads the module. `sudo sh mark1-root.sh unload` removes them. A runtime overlay on a UART that is already in use can fail. If it fails, use install and reboot.
+| Step | Effect |
+| :--- | :--- |
+| `deps` | installs `dkms`, `device-tree-compiler`, `alsa-utils` and the kernel headers |
+| `install` | runs `driver/install.sh` |
+| `reload` | runs `install.sh`, then unloads and loads the module, so the new build runs without a reboot |
+| `journal` | keeps the journal on disk, so that `journalctl -b -1` shows the last shutdown |
+| `load`, `unload` | applies the overlay at runtime and loads the module from `driver/`, without install |
+| `uninstall` | runs `driver/uninstall.sh` |
+
+A runtime overlay on a UART that is in use can fail. If `load` fails, use `install` and reboot.
 
 ## Remove
 
-`sudo sh mark1-root.sh uninstall`, then reboot.
+Run `sh mark1-root.sh uninstall` as root, then reboot.
+
+---
+[Home](index.md) · [Next →](patterns.md)

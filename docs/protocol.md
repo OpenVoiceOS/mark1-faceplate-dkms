@@ -1,6 +1,13 @@
 # Serial protocol
+<!-- agent-hint
+covers: the serial protocol of the stock firmware and the cost of each command on the link
+source: driver/mark1-faceplate.c (mk1_send, mk1_flush_frame); MycroftAI/enclosure-mark1 at 8f4dd29
+generated: no
+verify: grep -q 'ECHO_EXTRA	10' driver/mark1-faceplate.c && grep -q 'SET_ONE_MS	2' driver/mark1-faceplate.c
+see: firmware.md
+-->
 
-[Index](index.md)
+The driver speaks the serial protocol of the Mark 1 Arduino firmware. This page lists the commands and the time that each one takes on the link.
 
 Source: MycroftAI/enclosure-mark1 at commit 8f4dd29 (firmware 1.4.2).
 
@@ -53,3 +60,6 @@ At 9600 baud 8N1 the link carries 960 bytes each second in each direction. The e
 | `eyes.set=23,16711680` | 20 | 32 ms + 2 ms | 29 each second |
 
 A frame of 24 different pixels takes 0.8 s. The driver sends at most one frame time (100 ms) of commands each frame and sends the rest in the next frames.
+
+---
+[← Prev](faces.md) · [Home](index.md) · [Next →](firmware.md)

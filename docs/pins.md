@@ -1,6 +1,13 @@
 # Pins and overlay
+<!-- agent-hint
+covers: which pins and overlay lines the faceplate needs
+source: driver/mark1-faceplate-overlay.dts
+generated: no
+verify: grep -q 'current-speed = <9600>' driver/mark1-faceplate-overlay.dts
+see: audio.md
+-->
 
-[Index](index.md)
+This page lists the Pi pins of the faceplate link and the boot settings that give the PL011 UART to the driver.
 
 | Signal | Pi pin | Use |
 | :--- | :--- | :--- |
@@ -19,3 +26,6 @@ dtoverlay=mark1-faceplate
 Remove `console=serial0,115200` from `/boot/firmware/cmdline.txt`.
 
 The overlay `driver/mark1-faceplate-overlay.dts` adds a child node to `&uart0` with `compatible = "mycroft,mark1-faceplate"` and `current-speed = <9600>` and `reset-gpios = <&gpio 22 GPIO_ACTIVE_LOW>`, and sets a pull-up on GPIO22. While the driver is bound it holds GPIO22, so avrdude cannot flash the Arduino; unbind or unload the driver first. When the driver binds, the kernel does not make `/dev/ttyAMA0`. The driver owns the UART.
+
+---
+[← Prev](firmware.md) · [Home](index.md) · [Next →](audio.md)

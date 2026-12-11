@@ -1,6 +1,13 @@
 # Firmware
+<!-- agent-hint
+covers: which firmware versions the driver detects and what it uses from each
+source: driver/mark1-faceplate.c (mk1_pick_fw, fw_stock, fw_thalovant_*)
+generated: no
+verify: grep -q 'fw_stock = { "mycroft", 0, 63, 45 }' driver/mark1-faceplate.c
+see: pins.md
+-->
 
-[Index](index.md)
+The driver works with the stock Mycroft firmware and with the thalovant firmware. This page tells how it finds the firmware and which features it uses.
 
 At probe the driver sends `system.version` at 9600 baud and reads the answer `Mycroft Mark 1 v<version>`. The version selects a firmware table. An unknown version, or no answer in 1.5 s, selects the stock table, and the driver writes the version to the kernel log.
 
@@ -39,3 +46,6 @@ When the driver unbinds or the system stops, it sends `system.echo=1` and `syste
 | :--- | :--- | :--- |
 | Stock | (n + 11) / 960 s, because the echo is longer than the command | 32 ms + 2 ms |
 | Thalovant, quiet, 19200 | (n + 1) / 1920 s | 11 ms + 2 ms |
+
+---
+[← Prev](protocol.md) · [Home](index.md) · [Next →](pins.md)

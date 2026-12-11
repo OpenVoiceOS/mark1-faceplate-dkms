@@ -1,13 +1,34 @@
-# Documents
+# mark1-faceplate documents
+<!-- agent-hint
+covers: the reading order of the documents and the main numbers of the driver
+source: driver/mark1-faceplate.c
+generated: no
+verify: for f in install patterns animations faces protocol firmware pins audio; do test -f docs/$f.md || exit 1; done
+see: install.md
+-->
 
-| Document | Contents |
+The mark1-faceplate driver gives Linux control of the Mycroft Mark 1 face: two eye rings, the 8x32 mouth and the top button.
+
+The stock firmware link carries one full mouth picture each 127 ms: 112 bytes at 9600 baud and 10 ms for the redraw. [animations.md](animations.md) has the measured rate of each animation.
+
+## Quickstart
+
+```
+cd /sys/bus/serial/drivers/mark1-faceplate/serial0-0
+echo rainbow > pattern
+echo game_of_life > mouth_anim
+cat stats
+```
+
+## Pages in reading order
+
+| Page | What you get |
 | :--- | :--- |
-| [install.md](install.md) | Install, remove and test the driver |
-| [patterns.md](patterns.md) | The sysfs attributes, eye patterns, mouth and input events |
-| [animations.md](animations.md) | The mouth framebuffer, icons, animations and the boot mouth |
-| [protocol.md](protocol.md) | The serial protocol of the firmware and the link budget |
+| [install.md](install.md) | Install, test and remove the driver, and the root steps |
+| [patterns.md](patterns.md) | Every sysfs attribute, module parameter and input event |
+| [animations.md](animations.md) | The mouth framebuffer, icons, animations, their frame rates and the boot mouth |
+| [faces.md](faces.md) | The boot, idle and shutdown faces and the systemd units that set them |
+| [protocol.md](protocol.md) | The serial protocol of the firmware and the cost of each command |
 | [firmware.md](firmware.md) | The firmware families and what the driver uses from each |
 | [pins.md](pins.md) | The UART pins and the device tree overlay |
 | [audio.md](audio.md) | The WM8731 codec setup and the conflict with ovos-i2csound |
-
-Agent hint: the driver is one file, `driver/mark1-faceplate.c`. The firmware facts in `protocol.md` cite the firmware source.
