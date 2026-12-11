@@ -52,6 +52,10 @@ Run `sh tools/check-audio.sh` as a normal user. Stop all programs that use the c
 
 If the 50 Hz hum stays when the mic is muted, the hum comes in after the mic input: the codec ground or the supply. If the hum goes away, it comes in through the mic or its cable. No codec setting removes 50 Hz: the high-pass filter of the ADC is for DC only, and the sidetone and the line input are off.
 
+## Stock codec driver
+
+`dtoverlay=mark1-faceplate,audio=off` leaves out the codec, its card and the HDMI change. Add `dtoverlay=proto-codec` to use the stock `snd-soc-rpi-proto` driver with the faceplate driver. `tools/ab-stock-audio.sh` makes this change and sets the mixer values of ovos-installer, for an A/B test. `tools/ab-our-audio.sh` undoes it.
+
 ## Conflict with ovos-i2csound
 
 When the driver binds, the kernel does not make `/dev/ttyAMA0`. `ovos-i2csound` finds a Mark 1 through `/dev/ttyAMA0`, so its detection fails, and it does not set up the codec. Do not use `ovos-i2csound` on a Mark 1 with this package.

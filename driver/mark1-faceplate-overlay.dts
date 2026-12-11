@@ -90,4 +90,9 @@
 			dmas;
 		};
 	};
+
+	/* audio=off leaves out the codec, its card and the HDMI change, for dtoverlay=proto-codec */
+	__overrides__ {
+		audio = <0>, "=2=3=4=5";
+	};
 };
