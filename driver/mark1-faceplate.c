@@ -1546,6 +1546,44 @@ static ssize_t stats_store(struct device *dev, struct device_attribute *attr,
 	return count;
 }
 
+/*
+ * One protocol line for tools that spoke to /dev/ttyAMA0. An "eyes." line
+ * stops the eye pattern and a "mouth." line stops the mouth animation, so
+ * that the driver does not draw over it.
+ */
+static ssize_t raw_store(struct device *dev, struct device_attribute *attr,
+			 const char *buf, size_t count)
+{
+	struct mk1 *fp = mk1_from_dev(dev);
+	char cmd[CMD_MAX];
+	size_t len = count;
+
+	if (len && buf[len - 1] == '\n')
+		len--;
+	if (!len || len >= sizeof(cmd))
+		return -EINVAL;
+	for (size_t i = 0; i < len; i++)
+		if (buf[i] < 0x20 || buf[i] > 0x7e)
+			return -EINVAL;
+	memcpy(cmd, buf, len);
+	cmd[len] = 0;
+
+	guard(mutex)(&fp->lock);
+	if (len > fp->fw->max_line)
+		return -EINVAL;
+	if (str_has_prefix(cmd, "eyes.")) {
+		fp->pattern = PAT_OFF;
+		cancel_delayed_work(&fp->pattern_work);
+		fp->sent_valid = false;
+		fp->eyes_open = false;
+	} else if (str_has_prefix(cmd, "mouth.")) {
+		mk1_mouth_release(fp);
+		fp->mouth_text[0] = 0;
+		fp->mouth_static = true;
+	}
+	return mk1_send(fp, cmd, fp->fw->set_all_ms) ?: count;
+}
+
 static int mk1_detect(struct mk1 *fp, unsigned int stock_baud);
 static int mk1_reset(struct mk1 *fp);
 static unsigned int mk1_stock_baud(struct mk1 *fp);
@@ -1668,6 +1706,7 @@ static DEVICE_ATTR_RW(mouth_anim_period_ms);
 static DEVICE_ATTR_RW(mouth_anim_rule);
 static DEVICE_ATTR_WO(mouth_viseme);
 static DEVICE_ATTR_RW(stats);
+static DEVICE_ATTR_WO(raw);
 
 static struct attribute *mk1_attrs[] = {
 	&dev_attr_pattern.attr,
@@ -1695,6 +1734,7 @@ static struct attribute *mk1_attrs[] = {
 	&dev_attr_mouth_anim_rule.attr,
 	&dev_attr_mouth_viseme.attr,
 	&dev_attr_stats.attr,
+	&dev_attr_raw.attr,
 	NULL
 };
 
