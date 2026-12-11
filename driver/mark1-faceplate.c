@@ -253,6 +253,10 @@ struct mk1 {
 	struct mutex lock;		/* the state below and the TX path */
 	struct delayed_work pattern_work;
 	struct delayed_work keepalive_work;
+	struct delayed_work stage_work;
+	unsigned long stage_req;	/* bit i: stage i written and not shown yet */
+	int stage_shown;		/* -1 before the first stage */
+	unsigned long stage_at;		/* jiffies when stage_shown went on screen */
 	struct gpio_desc *reset_gpio;	/* Arduino RESET; an input except during a pulse */
 	unsigned long last_rx;		/* jiffies of the last line from the firmware */
 	const struct mk1_fw *fw;
@@ -1695,12 +1699,54 @@ static const struct {
 	{ "ready", 0x706569, 0 },
 };
 
+#define STAGE_HOLD_MS		1500
+#define STAGE_READY_MS		60000	/* the idle face if nobody writes ready after multi-user */
+#define STAGE_READY		(ARRAY_SIZE(mk1_stages) - 1)
+
+/*
+ * Show the next written stage after the one on screen. Each stage stays at
+ * least STAGE_HOLD_MS, and the face only moves forward.
+ */
+static void mk1_stage_frame(struct work_struct *work)
+{
+	struct mk1 *fp = container_of(to_delayed_work(work), struct mk1, stage_work);
+	size_t i;
+
+	guard(mutex)(&fp->lock);
+	if (!fp->stage_req)
+		return;
+	i = __ffs(fp->stage_req);
+	fp->stage_req &= ~(BIT(i + 1) - 1);
+	fp->stage_shown = i;
+	fp->stage_at = jiffies;
+	/* once userspace has set another face, a stage leaves it alone */
+	if (fp->pattern != PAT_BREATHE && fp->pattern != PAT_PROGRESS)
+		return;
+	fp->color = mk1_stages[i].color;
+	if (i == STAGE_READY) {
+		/* mouth reset also stops the boot animation */
+		mk1_mouth_release(fp);
+		mk1_send_mouth(fp, 0);
+		mk1_set_pattern(fp, PAT_SOLID);
+		return;
+	}
+	fp->color2 = 0x000010;
+	fp->value = mk1_stages[i].value;
+	fp->period_ms = 1500;
+	mk1_set_pattern(fp, PAT_PROGRESS);
+	if (fp->stage_req) {
+		schedule_delayed_work(&fp->stage_work, msecs_to_jiffies(STAGE_HOLD_MS));
+	} else if (i == STAGE_READY - 1) {
+		fp->stage_req = BIT(STAGE_READY);
+		schedule_delayed_work(&fp->stage_work, msecs_to_jiffies(STAGE_READY_MS));
+	}
+}
+
 static ssize_t stage_store(struct device *dev, struct device_attribute *attr,
 			   const char *buf, size_t count)
 {
 	struct mk1 *fp = mk1_from_dev(dev);
 	size_t i;
-	int ret;
 
 	for (i = 0; i < ARRAY_SIZE(mk1_stages); i++)
 		if (sysfs_streq(buf, mk1_stages[i].name))
@@ -1709,22 +1755,17 @@ static ssize_t stage_store(struct device *dev, struct device_attribute *attr,
 		return -EINVAL;
 
 	guard(mutex)(&fp->lock);
-	/* once userspace has set another face, a late stage leaves it alone */
-	if (fp->pattern != PAT_BREATHE && fp->pattern != PAT_PROGRESS)
+	if ((int)i <= fp->stage_shown)
 		return count;
-	fp->color = mk1_stages[i].color;
-	if (i == ARRAY_SIZE(mk1_stages) - 1) {
-		/* mouth reset also stops the boot animation */
-		mk1_mouth_release(fp);
-		ret = mk1_send_mouth(fp, 0);
-		ret = ret ?: mk1_set_pattern(fp, PAT_SOLID);
-	} else {
-		fp->color2 = 0x000010;
-		fp->value = mk1_stages[i].value;
-		fp->period_ms = 1500;
-		ret = mk1_set_pattern(fp, PAT_PROGRESS);
+	/* the only queued stage can be the ready fallback; a write runs it after the hold instead */
+	if (!delayed_work_pending(&fp->stage_work) || fp->stage_req == BIT(STAGE_READY)) {
+		unsigned long next = fp->stage_at + msecs_to_jiffies(STAGE_HOLD_MS);
+
+		mod_delayed_work(system_wq, &fp->stage_work,
+				 fp->stage_shown >= 0 && time_after(next, jiffies) ? next - jiffies : 0);
 	}
-	return ret ?: count;
+	fp->stage_req |= BIT(i);
+	return count;
 }
 
 static DEVICE_ATTR_RW(pattern);
@@ -1880,6 +1921,7 @@ static void mk1_blank(struct mk1 *fp)
 		fp->pattern = PAT_OFF;
 		fp->mouth_anim = ANIM_NONE;
 	}
+	cancel_delayed_work_sync(&fp->stage_work);
 	cancel_delayed_work_sync(&fp->pattern_work);
 	cancel_delayed_work_sync(&fp->mouth_work);
 	cancel_delayed_work_sync(&fp->keepalive_work);
@@ -2111,6 +2153,8 @@ static int mk1_probe(struct serdev_device *serdev)
 	INIT_DELAYED_WORK(&fp->pattern_work, mk1_pattern_frame);
 	INIT_DELAYED_WORK(&fp->keepalive_work, mk1_keepalive);
 	INIT_DELAYED_WORK(&fp->mouth_work, mk1_mouth_frame);
+	INIT_DELAYED_WORK(&fp->stage_work, mk1_stage_frame);
+	fp->stage_shown = -1;
 	fp->mouth_rule = 90;
 	init_completion(&fp->version_done);
 	prandom_seed_state(&fp->rnd, get_random_u64());
