@@ -20,7 +20,9 @@ case ${1:-} in
 	unload)
 		rmmod mark1_faceplate mark1_audio || true
 		dtoverlay -r mark1-faceplate || true ;;
-	install) sh ./install.sh ;;
+	install)
+		make mark1-faceplate.dtbo
+		sh ./install.sh ;;
 	reload)
 		make mark1-faceplate.dtbo
 		sh ./install.sh

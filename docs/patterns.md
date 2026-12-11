@@ -95,6 +95,7 @@ With the thalovant firmware 1.6, two more attributes exist:
 | `capabilities` | read | the features of the firmware, the line limit and the baud rate; see [firmware.md](firmware.md) |
 | `stats` | read, write | link counters; a write sets them to 0 |
 | `raw` | write | one protocol line, for example `eyes.spin`: printable ASCII up to the firmware line limit; an `eyes.` line sets the pattern to `off`, a `mouth.` line stops the mouth animation |
+| `stage` | write | a boot stage: `local-fs`, `sysinit`, `basic`, `network-online`, `multi-user` or `ready`; see [faces.md](faces.md) |
 | `reset` | write | pulses the Arduino RESET line for 100 ms, waits for the firmware banner and detects the firmware again |
 
 `stats` holds one `name value` pair on each line:

@@ -9,11 +9,13 @@ systemctl disable mark1-faceplate-boot.service mark1-faceplate-up.service mark1-
 rm -f /etc/systemd/system/*.target.wants/mark1-faceplate-stage@*.service /etc/systemd/system/mark1-faceplate-stage@.service \
 	/etc/systemd/system/mark1-faceplate-boot.service /etc/systemd/system/mark1-faceplate-up.service \
 	/etc/systemd/system/mark1-faceplate-shutdown.service /usr/local/sbin/mark1-faceplate \
+	/etc/systemd/system/*.target.wants/mark1-stage@*.service /etc/systemd/system/mark1-stage@.service \
 	/etc/modprobe.d/mark1-faceplate.conf /usr/local/sbin/mark1-audio /etc/udev/rules.d/91-mark1-audio.rules
 if grep -q sndrpiproto /etc/asound.conf 2>/dev/null; then
 	rm -f /etc/asound.conf
 	[ ! -e /etc/asound.conf.mark1-orig ] || mv /etc/asound.conf.mark1-orig /etc/asound.conf
 fi
+rm -rf "/etc/systemd/system/mark1-stage@ready.service.d"
 systemctl daemon-reload
 for v in $(dkms status mark1-faceplate | sed -n 's|^mark1-faceplate/\([^,:]*\).*|\1|p' | sort -u); do
 	dkms remove mark1-faceplate/"$v" --all

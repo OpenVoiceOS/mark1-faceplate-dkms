@@ -1682,6 +1682,51 @@ static ssize_t mouth_speed_store(struct device *dev, struct device_attribute *at
 	return mk1_sendf(fp, 0, "mouth.speed=%u", ms) ?: count;
 }
 
+/* Boot stages that systemd units write; "ready" ends the boot face. */
+static const struct {
+	const char *name;
+	u32 color, value;
+} mk1_stages[] = {
+	{ "local-fs", 0x0040ff, 20 },
+	{ "sysinit", 0x0040ff, 40 },
+	{ "basic", 0x0040ff, 55 },
+	{ "network-online", 0x00c0c0, 75 },
+	{ "multi-user", 0x00c0c0, 90 },
+	{ "ready", 0x706569, 0 },
+};
+
+static ssize_t stage_store(struct device *dev, struct device_attribute *attr,
+			   const char *buf, size_t count)
+{
+	struct mk1 *fp = mk1_from_dev(dev);
+	size_t i;
+	int ret;
+
+	for (i = 0; i < ARRAY_SIZE(mk1_stages); i++)
+		if (sysfs_streq(buf, mk1_stages[i].name))
+			break;
+	if (i == ARRAY_SIZE(mk1_stages))
+		return -EINVAL;
+
+	guard(mutex)(&fp->lock);
+	/* once userspace has set another face, a late stage leaves it alone */
+	if (fp->pattern != PAT_BREATHE && fp->pattern != PAT_PROGRESS)
+		return count;
+	fp->color = mk1_stages[i].color;
+	if (i == ARRAY_SIZE(mk1_stages) - 1) {
+		/* mouth reset also stops the boot animation */
+		mk1_mouth_release(fp);
+		ret = mk1_send_mouth(fp, 0);
+		ret = ret ?: mk1_set_pattern(fp, PAT_SOLID);
+	} else {
+		fp->color2 = 0x000010;
+		fp->value = mk1_stages[i].value;
+		fp->period_ms = 1500;
+		ret = mk1_set_pattern(fp, PAT_PROGRESS);
+	}
+	return ret ?: count;
+}
+
 static DEVICE_ATTR_RW(pattern);
 static DEVICE_ATTR_RO(patterns);
 static DEVICE_ATTR_RW(pattern_color);
@@ -1708,6 +1753,7 @@ static DEVICE_ATTR_RW(mouth_anim_rule);
 static DEVICE_ATTR_WO(mouth_viseme);
 static DEVICE_ATTR_RW(stats);
 static DEVICE_ATTR_WO(raw);
+static DEVICE_ATTR_WO(stage);
 
 static struct attribute *mk1_attrs[] = {
 	&dev_attr_pattern.attr,
@@ -1736,6 +1782,7 @@ static struct attribute *mk1_attrs[] = {
 	&dev_attr_mouth_viseme.attr,
 	&dev_attr_stats.attr,
 	&dev_attr_raw.attr,
+	&dev_attr_stage.attr,
 	NULL
 };
 

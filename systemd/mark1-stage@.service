@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: MIT
+# Tells the faceplate driver that boot reached a stage; the driver draws the face.
+[Unit]
+Description=Mark 1 faceplate boot stage %i
+DefaultDependencies=no
+After=%i.target
+ConditionPathExists=/sys/bus/serial/devices/serial0-0/stage
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'echo %i > /sys/bus/serial/devices/serial0-0/stage'

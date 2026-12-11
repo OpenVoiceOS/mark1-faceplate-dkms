@@ -1,23 +1,29 @@
 # Boot and shutdown faces
 <!-- agent-hint
 covers: what the face shows from probe to power-off; the driver sets each face, with no userspace unit
-source: driver/mark1-faceplate.c (boot_animation, mk1_boot_mouth, mk1_probe, mk1_shutdown)
+source: systemd/mark1-stage@.service, driver/mark1-faceplate.c (stage_store, boot_animation, mk1_boot_mouth, mk1_probe, mk1_shutdown)
 generated: no
-verify: grep -q 'static bool boot_animation = true;' driver/mark1-faceplate.c && grep -q '"mouth.text=%s"' driver/mark1-faceplate.c
+verify: grep -q 'static bool boot_animation = true;' driver/mark1-faceplate.c && grep -q 'DEVICE_ATTR_WO(stage)' driver/mark1-faceplate.c && test -f 'systemd/mark1-stage@.service' && grep -q '"mouth.text=%s"' driver/mark1-faceplate.c
 see: protocol.md
 -->
 
-The driver shows a face from probe to power-off. No userspace unit sets a face.
+The driver draws every face from probe to power-off. A systemd unit only tells the driver which boot stage the system reached.
 
 | When | Eyes | Mouth |
 | :--- | :--- | :--- |
 | driver probe | `breathe` in `boot_color` (0040ff) | a mouth animation (`boot_mouth=random`) |
+| `stage` `local-fs` | `progress` 20 %, 0040ff on 000010, 1500 ms | not changed |
+| `stage` `sysinit` | `progress` 40 % | not changed |
+| `stage` `basic` | `progress` 55 % | not changed |
+| `stage` `network-online` | `progress` 75 %, 00c0c0 | not changed |
+| `stage` `multi-user` | `progress` 90 %, 00c0c0 | not changed |
+| `stage` `ready` | `solid` 706569 | `reset`, which stops the boot animation |
 | userspace writes a pattern or a mouth | as written | as written |
 | kernel shutdown, reboot or power-off | `solid` ffa000, brightness 255 to 20 in 10 steps of 0.2 s, then `off` | text `bye`, then `mouth.reset` |
 
-The boot face stays until userspace, for example ovos-PHAL-plugin-mk1, writes a pattern. Write `reset` to `mouth` to stop the boot animation. Set `boot_animation=0` to start with a dark face.
+The write-only attribute `stage` takes `local-fs`, `sysinit`, `basic`, `network-online`, `multi-user` or `ready`. The driver changes the face only while the pattern is `breathe` or `progress`. When OVOS has set another pattern, a stage leaves the face alone.
 
-The kernel cannot see the systemd boot targets, so the driver shows no boot progress.
+The template unit `mark1-stage@.service` writes its instance name to `/sys/bus/serial/devices/serial0-0/stage` after the target of the same name. `install.sh` makes each target want its instance, and makes `multi-user.target` want `mark1-stage@ready.service`, which runs after `multi-user.target`. Set `boot_animation=0` to start with a dark face.
 
 The Arduino stays powered after the Pi stops. The shutdown hook makes sure that the face is dark at power-off. Module unload and unbind blank the face with no goodbye.
 

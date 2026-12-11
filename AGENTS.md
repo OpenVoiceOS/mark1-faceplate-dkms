@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Linux drivers for the Mycroft Mark 1: the faceplate (Arduino on the Pi 3 PL011 UART) and the WM8731 sound card. The kernel does all of the hardware setup: add no userspace unit or mixer script.
+Linux drivers for the Mycroft Mark 1: the faceplate (Arduino on the Pi 3 PL011 UART) and the WM8731 sound card. The kernel does all of the hardware setup and draws every face. The only userspace is `systemd/mark1-stage@.service`, which writes the boot stage name to the `stage` attribute: add no other unit or script.
 
 ## Map
 

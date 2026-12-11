@@ -7,7 +7,7 @@ verify: for f in $(grep -o 'docs/[a-z]*\.md' README.md); do test -f $f || exit 1
 see: docs/index.md
 -->
 
-Linux drivers for the hardware of the Mycroft Mark 1: a serdev driver for the faceplate and a codec driver for the sound card. The kernel does all of the hardware setup, with no userspace unit or script.
+Linux drivers for the hardware of the Mycroft Mark 1: a serdev driver for the faceplate and a codec driver for the sound card. The kernel does all of the hardware setup, The only userspace is one systemd template unit that tells the driver the boot stage.
 
 The faceplate is an Arduino on the PL011 UART of the Raspberry Pi 3. It drives the eyes (two rings of 12 NeoPixels), the mouth (an 8x32 LED matrix), the top button and the encoder.
 
@@ -16,7 +16,7 @@ The driver gives:
 - The LED pattern API of `leds-sj201` for the eyes, with the same pattern names.
 - Mouth control: firmware modes, text, icons, visemes, a 32x8 framebuffer and mouth animations.
 - An input device for the button (`BTN_0`) and the encoder (`REL_DIAL`).
-- A boot face at probe and a goodbye face at shutdown.
+- A boot face at probe, boot stage faces and a goodbye face at shutdown.
 - The WM8731 codec as ALSA card 0, with only the controls `Master` and `Capture`.
 
 Install as root on the Mark 1: `sh mark1-root.sh install`, then reboot. See [docs/install.md](docs/install.md).

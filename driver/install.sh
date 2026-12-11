@@ -21,4 +21,13 @@ sed -i '/^dtoverlay=proto-codec$/d; s/^dtparam=audio=on$/dtparam=audio=off/' "$C
 grep -qx 'dtoverlay=mark1-faceplate' "$CONFIG" || echo 'dtoverlay=mark1-faceplate' >> "$CONFIG"
 install -m 644 99-mark1-faceplate.rules /etc/udev/rules.d/99-mark1-faceplate.rules
 udevadm control --reload
+# Boot stages: each target wants one instance, and the driver draws the stage face.
+install -m 644 ../systemd/mark1-stage@.service /etc/systemd/system/
+install -d "/etc/systemd/system/mark1-stage@ready.service.d"
+install -m 644 "../systemd/mark1-stage@ready.service.d/after.conf" "/etc/systemd/system/mark1-stage@ready.service.d/"
+systemctl daemon-reload
+for t in sysinit local-fs basic network-online multi-user; do
+	systemctl add-wants "$t.target" "mark1-stage@$t.service"
+done
+systemctl add-wants multi-user.target mark1-stage@ready.service
 echo "installed; reboot to apply the overlay"
