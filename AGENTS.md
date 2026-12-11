@@ -1,14 +1,14 @@
 # AGENTS.md
 
-A Linux serdev driver for the Mycroft Mark 1 faceplate (Arduino on the Pi 3 PL011 UART), with systemd face units and the audio setup.
+Linux drivers for the Mycroft Mark 1: the faceplate (Arduino on the Pi 3 PL011 UART) and the WM8731 sound card. The kernel does all of the hardware setup: add no userspace unit or mixer script.
 
 ## Map
 
-- `driver/mark1-faceplate.c`: the driver (MIT OR GPL-2.0-only).
+- `driver/mark1-faceplate.c`: the faceplate driver (MIT OR GPL-2.0-only).
+- `driver/mark1-audio.c`: the codec driver, with fixed routing and two controls (MIT OR GPL-2.0-only).
 - `driver/mouth-icons.h`, `driver/mouth-anims.h`: ported from ovos-mark1-utils, Apache-2.0. Keep ported code in these files.
 - `driver/mark1-faceplate-overlay.dts`, `driver/99-mark1-faceplate.rules`, `driver/install.sh`, `driver/uninstall.sh`.
-- `systemd/`: the helper `mark1-faceplate` and the boot, stage, up and shutdown units.
-- `audio/`: the WM8731 mixer script, udev rule and `asound.conf`.
+- `tools/check-audio.sh`: plays a tone and prints the record RMS with the mic on and muted.
 - `tools/measure-mouth.sh`: writes `docs/img/mouth-rate.csv` on the device.
 - `mark1-root.sh`: each step that needs root.
 - `docs/`: start at `docs/index.md`.

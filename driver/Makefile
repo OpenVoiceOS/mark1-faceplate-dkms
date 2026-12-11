@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: MIT
 KDIR ?= /lib/modules/$(shell uname -r)/build
 
-all: mark1-faceplate.ko mark1-faceplate.dtbo
+all: modules mark1-faceplate.dtbo
 
-mark1-faceplate.ko: mark1-faceplate.c mouth-icons.h mouth-anims.h Kbuild
+modules: mark1-faceplate.c mark1-audio.c mouth-icons.h mouth-anims.h Kbuild
 	$(MAKE) -C $(KDIR) M=$(CURDIR) W=1 modules
 
 mark1-faceplate.dtbo: mark1-faceplate-overlay.dts
@@ -13,4 +13,4 @@ clean:
 	$(MAKE) -C $(KDIR) M=$(CURDIR) clean
 	rm -f mark1-faceplate.dtbo
 
-.PHONY: all clean
+.PHONY: all modules clean

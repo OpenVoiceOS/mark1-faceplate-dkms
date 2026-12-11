@@ -2,6 +2,8 @@
 // Mycroft Mark 1 faceplate Arduino on the PL011 UART (GPIO14 TXD, GPIO15 RXD).
 // GPIO22 is the Arduino RESET (active low), as in the firmware's avrdude-gpio.conf.
 // Load after dtoverlay=miniuart-bt, which gives the PL011 to GPIO14/15.
+// The WM8731 codec is on I2S and on I2C1 at 0x1a, with a 12.288 MHz crystal.
+// Its card is the only sound card, so it is ALSA card 0 and the default.
 /dts-v1/;
 /plugin/;
 
@@ -32,6 +34,60 @@
 				pinctrl-0 = <&mark1_reset_pins>;
 				reset-gpios = <&gpio 22 1>;	/* GPIO_ACTIVE_LOW */
 			};
+		};
+	};
+
+	fragment@2 {
+		target = <&i2s_clk_consumer>;
+		__overlay__ {
+			status = "okay";
+		};
+	};
+
+	fragment@3 {
+		target = <&i2c1>;
+		__overlay__ {
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "okay";
+
+			mark1_codec: codec@1a {
+				compatible = "mycroft,mark1-wm8731";
+				reg = <0x1a>;
+				#sound-dai-cells = <0>;
+			};
+		};
+	};
+
+	fragment@4 {
+		target-path = "/";
+		__overlay__ {
+			mark1-sound {
+				compatible = "simple-audio-card";
+				simple-audio-card,name = "snd_rpi_proto";
+				simple-audio-card,format = "i2s";
+				simple-audio-card,bitclock-master = <&mark1_dailink_codec>;
+				simple-audio-card,frame-master = <&mark1_dailink_codec>;
+
+				simple-audio-card,cpu {
+					sound-dai = <&i2s_clk_consumer>;
+					/* 64 BCLK per frame, as the codec makes them */
+					dai-tdm-slot-num = <2>;
+					dai-tdm-slot-width = <32>;
+				};
+
+				mark1_dailink_codec: simple-audio-card,codec {
+					sound-dai = <&mark1_codec>;
+				};
+			};
+		};
+	};
+
+	/* no HDMI sound card, as vc4-kms-v3d,noaudio does */
+	fragment@5 {
+		target = <&hdmi>;
+		__overlay__ {
+			dmas;
 		};
 	};
 };

@@ -116,7 +116,7 @@ The driver checks that the firmware answers. On the thalovant quiet line it send
 
 | Parameter | Default | Use |
 | :--- | :--- | :--- |
-| `boot_animation` | 0 | at probe, eyes `breathe` and a mouth animation; `mark1-faceplate.conf` sets 1 |
+| `boot_animation` | 1 | at probe, eyes `breathe` and a mouth animation |
 | `boot_color` | 0x0040ff | the first `pattern_color` |
 | `boot_mouth` | random | with `boot_animation`: `random`, `think` or a name from `mouth_anims` |
 | `boot_seed` | 0 | the seed of the boot mouth; 0 picks one at random |

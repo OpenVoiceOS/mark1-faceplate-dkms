@@ -7,7 +7,7 @@ verify: for f in install patterns animations faces protocol firmware pins audio;
 see: install.md
 -->
 
-The mark1-faceplate driver gives Linux control of the Mycroft Mark 1 face: two eye rings, the 8x32 mouth and the top button.
+The package gives Linux control of the Mycroft Mark 1 face (two eye rings, the 8x32 mouth and the top button) and of its WM8731 sound card. The kernel does all of the hardware setup.
 
 On the stock firmware the link carries about 7 full mouth pictures each second: 112 bytes at 9600 baud for each one. [animations.md](animations.md) has the measured rate of each animation.
 
@@ -27,8 +27,8 @@ cat stats
 | [install.md](install.md) | Install, test and remove the driver, and the root steps |
 | [patterns.md](patterns.md) | Every sysfs attribute, module parameter and input event |
 | [animations.md](animations.md) | The mouth framebuffer, icons, animations, their frame rates and the boot mouth |
-| [faces.md](faces.md) | The boot, idle and shutdown faces and the systemd units that set them |
+| [faces.md](faces.md) | The boot and shutdown faces that the driver shows |
 | [protocol.md](protocol.md) | The serial protocol of the firmware and the cost of each command |
 | [firmware.md](firmware.md) | The firmware families and what the driver uses from each |
 | [pins.md](pins.md) | The UART pins and the device tree overlay |
-| [audio.md](audio.md) | The WM8731 codec setup and the conflict with ovos-i2csound |
+| [audio.md](audio.md) | The WM8731 codec driver, its two controls and the conflict with ovos-i2csound |

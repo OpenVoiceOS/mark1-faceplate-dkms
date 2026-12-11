@@ -10,14 +10,15 @@ cd "$(dirname "$0")/driver"
 case ${1:-} in
 	deps) apt-get install -y dkms device-tree-compiler alsa-utils "linux-headers-$(uname -r)" ;;
 	load)
-		make mark1-faceplate.ko mark1-faceplate.dtbo
+		make modules mark1-faceplate.dtbo
 		dtoverlay -d . mark1-faceplate
-		insmod ./mark1-faceplate.ko boot_animation=1
+		insmod ./mark1-faceplate.ko
+		insmod ./mark1-audio.ko
 		sleep 2
 		dmesg | grep -i 'mark1\|serial0-0' | tail -5
 		for f in /sys/bus/serial/drivers/mark1-faceplate/*/; do chgrp gpio "$f"pattern* "$f"eyes "$f"mouth* && chmod g+w "$f"pattern* "$f"eyes "$f"mouth*; done ;;
 	unload)
-		rmmod mark1_faceplate || true
+		rmmod mark1_faceplate mark1_audio || true
 		dtoverlay -r mark1-faceplate || true ;;
 	install) sh ./install.sh ;;
 	reload)

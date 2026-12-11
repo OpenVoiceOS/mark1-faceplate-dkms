@@ -11,3 +11,4 @@ __pycache__/
 Module.symvers
 modules.order
 .lane
+.worktrees/

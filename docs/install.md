@@ -7,7 +7,7 @@ verify: for s in deps load unload install reload journal uninstall; do grep -q "
 see: patterns.md
 -->
 
-This page tells you how to put the driver, the overlay, the udev rule and the systemd units on a Mark 1.
+This page tells you how to put the drivers, the overlay and the udev rule on a Mark 1.
 
 ## Example
 
@@ -33,13 +33,11 @@ mycroft 1.4.2
 
 `install.sh` puts these items on the system:
 
-- The DKMS module. DKMS builds it again for each kernel that apt installs.
-- The overlay `mark1-faceplate.dtbo` and its `dtoverlay` line.
-- The udev rule `99-mark1-faceplate.rules`. It gives group `gpio` write access to the attributes.
-- The helper `/usr/local/sbin/mark1-faceplate`.
-- The module options in `/etc/modprobe.d/mark1-faceplate.conf`.
-- The systemd units of [faces.md](faces.md).
-- The audio setup of [audio.md](audio.md).
+- The DKMS modules `mark1-faceplate` and `mark1-audio`. DKMS builds them again for each kernel that apt installs.
+- The overlay `mark1-faceplate.dtbo` and the `config.txt` lines of [pins.md](pins.md).
+- The udev rule `99-mark1-faceplate.rules`. It gives group `gpio` write access to the attributes. The kernel cannot give a sysfs file to a group, so this rule stays in userspace.
+
+`install.sh` first removes the files of earlier versions: the systemd face units, the helper `mark1-faceplate`, the mixer script `mark1-audio`, its udev rule, `/etc/asound.conf` and `/etc/modprobe.d/mark1-faceplate.conf`.
 
 `install.sh` and `uninstall.sh` can run again on an installed system.
 
@@ -60,7 +58,7 @@ A runtime overlay on a UART that is in use can fail. If `load` fails, use `insta
 
 ## Remove
 
-Run `sh mark1-root.sh uninstall` as root, then reboot.
+Run `sh mark1-root.sh uninstall` as root, then reboot. For the stock codec driver, add `dtoverlay=proto-codec` to `config.txt`.
 
 ---
 [Home](index.md) · [Next →](patterns.md)

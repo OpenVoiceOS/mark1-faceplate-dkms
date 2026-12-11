@@ -84,13 +84,13 @@ The thalovant firmware at 19200 baud with quiet answers takes the frame as one l
 
 ## Boot mouth
 
-With `boot_animation=1` the driver starts a mouth animation at probe, before userspace. The parameter `boot_mouth` selects it:
+With `boot_animation=1` (the default) the driver starts a mouth animation at probe, before userspace. The parameter `boot_mouth` selects it:
 
 - `random` (default): `game_of_life`, `elementary_automaton` with a rule from 30, 45, 73, 90, 105, 110, 150 and 182, or `langtons_ant`.
 - `think`: the firmware `mouth.think`.
 - a name from `mouth_anims`.
 
-The kernel log names the animation, the rule and the seed, for example `boot mouth elementary_automaton, rule 110, boot_seed=1234`. Set `boot_seed` in `/etc/modprobe.d/mark1-faceplate.conf` to show that animation again. `mark1-faceplate-up.service` writes `reset` to `mouth`, which stops the animation.
+The kernel log names the animation, the rule and the seed, for example `boot mouth elementary_automaton, rule 110, boot_seed=1234`. Add `mark1_faceplate.boot_seed=<seed>` to `cmdline.txt` to show that animation again. A write of `reset` to `mouth` stops the animation.
 
 ## Eye functions of ovos-mark1-utils
 

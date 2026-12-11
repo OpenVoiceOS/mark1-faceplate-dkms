@@ -82,7 +82,7 @@
 #define VERSION_PREFIX	"Mycroft Mark 1 v"
 #define SMILE_ICON	"x=8,QICAEAIAABACACAEAEAEAEACACABIAEACA"
 
-static bool boot_animation;
+static bool boot_animation = true;
 module_param(boot_animation, bool, 0444);
 MODULE_PARM_DESC(boot_animation, "Breathe the eyes and animate the mouth from probe until userspace sets a pattern");
 static uint boot_color = 0x0040ff;
@@ -2125,10 +2125,31 @@ static void mk1_remove(struct serdev_device *serdev)
 	mk1_blank(serdev_device_get_drvdata(serdev));
 }
 
-/* At reboot and power-off the kernel calls no remove. The Arduino stays powered, so blank the face here. */
+/*
+ * At reboot and power-off the kernel calls no remove. Say goodbye: "bye" on
+ * the mouth while the eyes fade out from amber in 2 s. The Arduino stays
+ * powered, so blank the face at the end.
+ */
 static void mk1_shutdown(struct serdev_device *serdev)
 {
-	mk1_blank(serdev_device_get_drvdata(serdev));
+	static const u8 fade[] = { 255, 230, 200, 170, 140, 110, 85, 60, 40, 20 };
+	struct mk1 *fp = serdev_device_get_drvdata(serdev);
+
+	scoped_guard(mutex, &fp->lock) {
+		mk1_mouth_release(fp);
+		strscpy(fp->mouth_text, "bye");
+		fp->mouth_static = true;
+		mk1_sendf(fp, 0, "mouth.text=%s", fp->mouth_text);
+		fp->color = 0xffa000;
+	}
+	for (size_t i = 0; i < ARRAY_SIZE(fade); i++) {
+		scoped_guard(mutex, &fp->lock) {
+			fp->brightness = fade[i];
+			mk1_set_pattern(fp, PAT_SOLID);
+		}
+		msleep(200);
+	}
+	mk1_blank(fp);
 }
 
 static const struct of_device_id mk1_of_match[] = {

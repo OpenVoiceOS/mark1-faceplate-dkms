@@ -1,4 +1,0 @@
-# SPDX-License-Identifier: MIT
-# Set the mixer when the Mark 1 codec card appears. Runs after the alsa-utils restore rule.
-ACTION=="add", SUBSYSTEM=="sound", KERNEL=="controlC*", ATTRS{id}=="sndrpiproto", \
-  RUN+="/usr/local/sbin/mark1-audio"
