@@ -63,22 +63,9 @@
 		target-path = "/";
 		__overlay__ {
 			mark1-sound {
-				compatible = "simple-audio-card";
-				simple-audio-card,name = "snd_rpi_proto";
-				simple-audio-card,format = "i2s";
-				simple-audio-card,bitclock-master = <&mark1_dailink_codec>;
-				simple-audio-card,frame-master = <&mark1_dailink_codec>;
-
-				simple-audio-card,cpu {
-					sound-dai = <&i2s_clk_consumer>;
-					/* 64 BCLK per frame, as the codec makes them */
-					dai-tdm-slot-num = <2>;
-					dai-tdm-slot-width = <32>;
-				};
-
-				mark1_dailink_codec: simple-audio-card,codec {
-					sound-dai = <&mark1_codec>;
-				};
+				compatible = "mycroft,mark1-sound";
+				i2s-controller = <&i2s_clk_consumer>;
+				audio-codec = <&mark1_codec>;
 			};
 		};
 	};

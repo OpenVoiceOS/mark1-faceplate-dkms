@@ -8,7 +8,7 @@ RATES = (8000, 32000, 48000, 96000)
 HUM_HZ = 200          # 4th-order Butterworth high-pass
 VOICE_HP_HZ = 150     # 2nd-order Butterworth band edges
 VOICE_LP_HZ = 7000
-GAIN_DB = range(-12, 31)
+GAIN_DB = range(-48, 31)
 Q30 = 1 << 30
 
 

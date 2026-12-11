@@ -77,12 +77,30 @@ int main(void)
 	/* gain and saturation: +30 dB on 0.5 FS clips to full scale, never wraps */
 	{
 		struct mk1_bq_state st[MK1_NBQ] = { 0 };
-		s32 y = mk1_dsp_sample(mk1_dsp_coeffs[2], st, 0, mk1_dsp_gain[42], MK1_Q23_MAX / 2);
-		s32 z = mk1_dsp_sample(mk1_dsp_coeffs[2], st, 0, mk1_dsp_gain[42], -MK1_Q23_MAX / 2);
+		s32 y = mk1_dsp_sample(mk1_dsp_coeffs[2], st, 0, mk1_dsp_gain[78], MK1_Q23_MAX / 2);
+		s32 z = mk1_dsp_sample(mk1_dsp_coeffs[2], st, 0, mk1_dsp_gain[78], -MK1_Q23_MAX / 2);
 		s32 u = mk1_dsp_sample(mk1_dsp_coeffs[2], st, 0, mk1_dsp_gain[MK1_GAIN_0DB], 12345);
 
 		printf("saturate %d %d, unity %d\n", y, z, u);
 		bad += y != MK1_Q23_MAX || z != -MK1_Q23_MAX - 1 || u != 12345;
+	}
+	/* gain table: 79 steps, -48..+30 dB, each within 0.05 dB of its nominal value */
+	if (sizeof(mk1_dsp_gain) / sizeof(mk1_dsp_gain[0]) != 79 || mk1_dsp_gain[MK1_GAIN_0DB] != 65536)
+		bad++, printf("gain table size or 0 dB index wrong\n");
+	for (int i = 0; i < 79; i++) {
+		double db = 20 * log10(mk1_dsp_gain[i] / 65536.0);
+
+		if (fabs(db - (i - 48)) > 0.05)
+			bad++, printf("gain %d: %.3f dB\n", i - 48, db);
+	}
+	/* -41 dB, the working level on the Mark 1: 0.1 FS becomes 0.1 FS * 10^(-41/20) */
+	{
+		struct mk1_bq_state st[MK1_NBQ] = { 0 };
+		s32 x = MK1_Q23_MAX / 10, y = mk1_dsp_sample(mk1_dsp_coeffs[2], st, 0, mk1_dsp_gain[48 - 41], x);
+		double want = x * pow(10, -41 / 20.0);
+
+		printf("-41 dB: %d -> %d (want %.1f)\n", x, y, want);
+		bad += fabs(y - want) > want * 0.01;
 	}
 	printf("%s\n", bad ? "FAIL" : "PASS");
 	return !!bad;

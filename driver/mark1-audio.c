@@ -18,6 +18,8 @@
 #include <linux/bitfield.h>
 #include <linux/i2c.h>
 #include <linux/module.h>
+#include <linux/of.h>
+#include <linux/platform_device.h>
 #include <linux/unaligned.h>
 #include <linux/regmap.h>
 #include <sound/pcm_params.h>
@@ -87,7 +89,14 @@ static const struct reg_sequence mk1a_init[] = {
 };
 
 static const DECLARE_TLV_DB_SCALE(out_tlv, -12100, 100, 1);
-static const DECLARE_TLV_DB_SCALE(gain_tlv, -1200, 100, 0);
+static const DECLARE_TLV_DB_SCALE(gain_tlv, -4800, 100, 0);
+
+/*
+ * The "Capture Volume" value is the gain in dB + 12, from -36 to 42. An
+ * earlier range was 0..42 for -12..+30 dB, so a value that alsactl stored
+ * then gives the same gain.
+ */
+#define GAIN_CTL_MIN	(12 - MK1_GAIN_0DB)
 
 struct mk1a {
 	/* controls; the stream reads them with READ_ONCE */
@@ -104,14 +113,23 @@ static int mk1a_gain_get(struct snd_kcontrol *kc, struct snd_ctl_elem_value *uc)
 {
 	struct mk1a *a = snd_soc_component_get_drvdata(snd_kcontrol_chip(kc));
 
-	uc->value.integer.value[0] = READ_ONCE(a->gain);
+	uc->value.integer.value[0] = (long)READ_ONCE(a->gain) + GAIN_CTL_MIN;
+	return 0;
+}
+
+static int mk1a_gain_info(struct snd_kcontrol *kc, struct snd_ctl_elem_info *ui)
+{
+	ui->type = SNDRV_CTL_ELEM_TYPE_INTEGER;
+	ui->count = 1;
+	ui->value.integer.min = GAIN_CTL_MIN;
+	ui->value.integer.max = GAIN_CTL_MIN + ARRAY_SIZE(mk1_dsp_gain) - 1;
 	return 0;
 }
 
 static int mk1a_gain_put(struct snd_kcontrol *kc, struct snd_ctl_elem_value *uc)
 {
 	struct mk1a *a = snd_soc_component_get_drvdata(snd_kcontrol_chip(kc));
-	long v = uc->value.integer.value[0];
+	long v = uc->value.integer.value[0] - GAIN_CTL_MIN;
 
 	if (v < 0 || v >= ARRAY_SIZE(mk1_dsp_gain))
 		return -EINVAL;
@@ -148,8 +166,15 @@ static int mk1a_filter_put(struct snd_kcontrol *kc, struct snd_ctl_elem_value *u
 
 static const struct snd_kcontrol_new mk1a_controls[] = {
 	SOC_DOUBLE_R_TLV("Master Playback Volume", WM_LOUT1V, WM_ROUT1V, 0, 127, 0, out_tlv),
-	SOC_SINGLE_EXT_TLV("Capture Volume", SND_SOC_NOPM, 0, ARRAY_SIZE(mk1_dsp_gain) - 1, 0,
-			   mk1a_gain_get, mk1a_gain_put, gain_tlv),
+	{
+		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
+		.name = "Capture Volume",
+		.access = SNDRV_CTL_ELEM_ACCESS_READWRITE | SNDRV_CTL_ELEM_ACCESS_TLV_READ,
+		.info = mk1a_gain_info,
+		.get = mk1a_gain_get,
+		.put = mk1a_gain_put,
+		.tlv.p = gain_tlv,
+	},
 	SOC_SINGLE("Capture Switch", WM_APANA, 1, 1, 1),
 	MK1A_FILTER("Hum Filter Switch", MK1_HUM),
 	MK1A_FILTER("Voice Band Switch", MK1_VOICE),
@@ -384,7 +409,110 @@ static struct i2c_driver mk1a_driver = {
 	.probe = mk1a_probe,
 	.shutdown = mk1a_shutdown,
 };
-module_i2c_driver(mk1a_driver);
+
+/*
+ * The card. Its own driver name, "mark1-audio", makes alsa-lib load
+ * cards/mark1-audio.conf, which shares the card through dmix and dsnoop.
+ */
+static int mk1s_hw_params(struct snd_pcm_substream *substream, struct snd_pcm_hw_params *params)
+{
+	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
+
+	/* the codec sends 64 bit clocks in each frame */
+	return snd_soc_dai_set_bclk_ratio(snd_soc_rtd_to_cpu(rtd, 0), 64);
+}
+
+static const struct snd_soc_ops mk1s_ops = {
+	.hw_params = mk1s_hw_params,
+};
+
+/* ASoC matches components by these nodes while the card exists. */
+static void mk1s_put_nodes(void *data)
+{
+	struct snd_soc_dai_link_component *comp = data;
+
+	of_node_put(comp[0].of_node);
+	of_node_put(comp[1].of_node);
+}
+
+static int mk1s_probe(struct platform_device *pdev)
+{
+	struct device *dev = &pdev->dev;
+	struct snd_soc_dai_link_component *comp;
+	struct snd_soc_dai_link *link;
+	struct snd_soc_card *card;
+	int ret;
+
+	card = devm_kzalloc(dev, sizeof(*card), GFP_KERNEL);
+	link = devm_kzalloc(dev, sizeof(*link), GFP_KERNEL);
+	comp = devm_kcalloc(dev, 3, sizeof(*comp), GFP_KERNEL);
+	if (!card || !link || !comp)
+		return -ENOMEM;
+
+	comp[0].of_node = of_parse_phandle(dev->of_node, "i2s-controller", 0);
+	comp[1].of_node = of_parse_phandle(dev->of_node, "audio-codec", 0);
+	comp[1].dai_name = "mark1-hifi";
+	comp[2].of_node = comp[0].of_node;
+	ret = devm_add_action_or_reset(dev, mk1s_put_nodes, comp);
+	if (ret)
+		return ret;
+	if (!comp[0].of_node || !comp[1].of_node)
+		return dev_err_probe(dev, -EINVAL, "need i2s-controller and audio-codec\n");
+
+	link->name = "WM8731";
+	link->stream_name = "WM8731 HiFi";
+	link->cpus = &comp[0];
+	link->num_cpus = 1;
+	link->codecs = &comp[1];
+	link->num_codecs = 1;
+	link->platforms = &comp[2];
+	link->num_platforms = 1;
+	link->dai_fmt = SND_SOC_DAIFMT_I2S | SND_SOC_DAIFMT_NB_NF | SND_SOC_DAIFMT_CBP_CFP;
+	link->ops = &mk1s_ops;
+
+	/* the name gives the card ID sndrpiproto, as with dtoverlay=proto-codec */
+	card->name = "snd_rpi_proto";
+	card->driver_name = "mark1-audio";
+	card->owner = THIS_MODULE;
+	card->dev = dev;
+	card->dai_link = link;
+	card->num_links = 1;
+	return devm_snd_soc_register_card(dev, card);
+}
+
+static const struct of_device_id mk1s_of_match[] = {
+	{ .compatible = "mycroft,mark1-sound" },
+	{ }
+};
+MODULE_DEVICE_TABLE(of, mk1s_of_match);
+
+static struct platform_driver mk1s_driver = {
+	.driver = {
+		.name = "mark1-sound",
+		.of_match_table = mk1s_of_match,
+	},
+	.probe = mk1s_probe,
+};
+
+static int __init mk1a_module_init(void)
+{
+	int ret = i2c_add_driver(&mk1a_driver);
+
+	if (ret)
+		return ret;
+	ret = platform_driver_register(&mk1s_driver);
+	if (ret)
+		i2c_del_driver(&mk1a_driver);
+	return ret;
+}
+module_init(mk1a_module_init);
+
+static void __exit mk1a_module_exit(void)
+{
+	platform_driver_unregister(&mk1s_driver);
+	i2c_del_driver(&mk1a_driver);
+}
+module_exit(mk1a_module_exit);
 
 MODULE_DESCRIPTION("Mycroft Mark 1 WM8731 codec with fixed routing");
 MODULE_LICENSE("Dual MIT/GPL");

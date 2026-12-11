@@ -3,7 +3,7 @@
 covers: the codec driver mark1-audio, its fixed register values, its two controls, and the conflict with ovos-i2csound
 source: driver/mark1-audio.c, driver/mark1-dsp.h, tests/test_dsp.c, driver/mark1-faceplate-overlay.dts, tools/check-audio.sh
 generated: no
-verify: grep -q '"Master Playback Volume"' driver/mark1-audio.c && grep -q 'simple-audio-card,name = "snd_rpi_proto"' driver/mark1-faceplate-overlay.dts
+verify: grep -q '"Master Playback Volume"' driver/mark1-audio.c && grep -q 'card->driver_name = "mark1-audio"' driver/mark1-audio.c && test -f alsa/mark1-audio.conf
 see: pins.md
 -->
 
@@ -21,9 +21,19 @@ Simple mixer control 'Voice Band',0
 
 ## Hardware
 
-The WM8731 is on I2S, with control on I2C1 at address 0x1a. A 12.288 MHz crystal clocks the codec. The codec makes the bit clock and the frame clock. The overlay `mark1-faceplate` declares the codec and a `simple-audio-card` with the name `snd_rpi_proto`, so the ALSA card ID is `sndrpiproto`, as with `dtoverlay=proto-codec`.
+The WM8731 is on I2S, with control on I2C1 at address 0x1a. A 12.288 MHz crystal clocks the codec. The codec makes the bit clock and the frame clock. The overlay `mark1-faceplate` declares the codec and the card node `mycroft,mark1-sound`. The module `mark1-audio` drives both. The card name is `snd_rpi_proto`, so the ALSA card ID is `sndrpiproto`, as with `dtoverlay=proto-codec`. The card driver name is `mark1-audio`.
 
 The overlay also removes the HDMI sound card, and `install.sh` sets `dtparam=audio=off`. The codec is then the only card. It is card 0 and the ALSA default, with no `/etc/asound.conf`.
+
+## Shared default device
+
+alsa-lib loads `/usr/share/alsa/cards/<card driver name>.conf` for each card. `install.sh` installs `alsa/mark1-audio.conf` there. The file makes the default PCM of the card shareable with no sound server:
+
+- Playback: `plug` to `dmix`. Capture: `plug` to `dsnoop`.
+- Both at 48 kHz, S32_LE, 2 channels, periods of 1024 frames, a buffer of 4096 frames.
+- The IPC keys are 0x4d4b3150 and 0x4d4b3143, for group `audio` with mode 0660. So programs of different users in group `audio` share the card.
+
+A `pcm.!default` in `~/.asoundrc` or `/etc/asound.conf`, for example `pcm.!default pipewire`, takes precedence over this file. PipeWire opens `hw:` and does not use the file. When PipeWire runs, it holds the card, and programs must use PipeWire.
 
 ## Fixed values
 
@@ -43,12 +53,14 @@ At probe the driver resets the codec and writes these values. They are the value
 | ALSA control | Range | Default |
 | :--- | :--- | :--- |
 | `Master Playback Volume` | 0..127, 1 dB steps; below 48 is mute | 107 |
-| `Capture Volume` | -12..+30 dB, 1 dB steps, digital | 0 dB |
+| `Capture Volume` | -48..+30 dB, 1 dB steps, digital | 0 dB |
 | `Capture Switch` | mic on or muted | on |
 | `Hum Filter Switch` | 4th-order high-pass at 200 Hz | on |
 | `Voice Band Switch` | 2nd-order band-pass, 150 Hz to 7 kHz | off |
 
 The driver has no other control. The mic boost of the codec stays at 0 dB.
+
+The value of `Capture Volume` is the gain in dB + 12, from -36 to 42, and `amixer` shows the dB value. A value that alsactl stored for the earlier range, 0..42 for -12..+30 dB, gives the same gain after a restore.
 
 ## Capture processing
 

@@ -20,6 +20,7 @@ install -m 644 mark1-faceplate.dtbo /boot/firmware/overlays/mark1-faceplate.dtbo
 sed -i '/^dtoverlay=proto-codec$/d; s/^dtparam=audio=on$/dtparam=audio=off/' "$CONFIG"
 grep -qx 'dtoverlay=mark1-faceplate' "$CONFIG" || echo 'dtoverlay=mark1-faceplate' >> "$CONFIG"
 install -m 644 99-mark1-faceplate.rules /etc/udev/rules.d/99-mark1-faceplate.rules
+install -m 644 ../alsa/mark1-audio.conf /usr/share/alsa/cards/mark1-audio.conf
 udevadm control --reload
 # Boot stages: each target wants one instance, and the driver draws the stage face.
 install -m 644 ../systemd/mark1-stage@.service /etc/systemd/system/

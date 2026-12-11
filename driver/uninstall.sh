@@ -22,7 +22,7 @@ for v in $(dkms status mark1-faceplate | sed -n 's|^mark1-faceplate/\([^,:]*\).*
 	rm -rf "/usr/src/mark1-faceplate-$v"
 done
 [ "${1:-}" = --keep-config ] && exit 0
-rm -f /etc/udev/rules.d/99-mark1-faceplate.rules /boot/firmware/overlays/mark1-faceplate.dtbo
+rm -f /etc/udev/rules.d/99-mark1-faceplate.rules /boot/firmware/overlays/mark1-faceplate.dtbo /usr/share/alsa/cards/mark1-audio.conf
 udevadm control --reload
 sed -i '/^dtoverlay=mark1-faceplate$/d' /boot/firmware/config.txt
 echo "uninstalled; reboot to give /dev/ttyAMA0 back; add dtoverlay=proto-codec for the stock codec driver"

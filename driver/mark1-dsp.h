@@ -13,7 +13,7 @@
 #define MK1_HUM		0x3	/* the stages of "Hum Filter" */
 #define MK1_VOICE	0xc	/* the stages of "Voice Band" */
 #define MK1_Q23_MAX	0x7fffff
-#define MK1_GAIN_0DB	12	/* index of 0 dB in mk1_dsp_gain */
+#define MK1_GAIN_0DB	48	/* index of 0 dB in mk1_dsp_gain */
 
 struct mk1_bq {
 	s32 b0, b1, b2, a1, a2;
