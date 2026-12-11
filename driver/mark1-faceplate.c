@@ -810,15 +810,24 @@ static int mk1_apply(struct mk1 *fp)
 	return mk1_render(fp);
 }
 
+/* Run the next frame period_ms after the start of this one; the send time counts as part of it. */
+static void mk1_schedule_frame(struct delayed_work *work, unsigned long start, unsigned int period_ms)
+{
+	unsigned long next = start + msecs_to_jiffies(period_ms);
+
+	schedule_delayed_work(work, time_after(next, jiffies) ? next - jiffies : 0);
+}
+
 static void mk1_pattern_frame(struct work_struct *work)
 {
 	struct mk1 *fp = container_of(to_delayed_work(work), struct mk1, pattern_work);
+	unsigned long start = jiffies;
 
 	guard(mutex)(&fp->lock);
 	if (!patterns[fp->pattern].animated)
 		return;
 	mk1_render(fp);
-	schedule_delayed_work(&fp->pattern_work, msecs_to_jiffies(PATTERN_FRAME_MS));
+	mk1_schedule_frame(&fp->pattern_work, start, PATTERN_FRAME_MS);
 }
 
 /* Stop the firmware animations, so that they do not draw over the driver frames. */
@@ -899,6 +908,7 @@ static int mk1_mouth_flush(struct mk1 *fp)
 static void mk1_mouth_frame(struct work_struct *work)
 {
 	struct mk1 *fp = container_of(to_delayed_work(work), struct mk1, mouth_work);
+	unsigned long start = jiffies;
 	unsigned int period;
 
 	guard(mutex)(&fp->lock);
@@ -908,7 +918,7 @@ static void mk1_mouth_frame(struct work_struct *work)
 	mk1_mouth_flush(fp);
 	period = max(fp->mouth_period_ms ?: mouth_anim_default_ms[fp->mouth_anim],
 		     mk1_mouth_frame_ms(fp));
-	schedule_delayed_work(&fp->mouth_work, msecs_to_jiffies(period));
+	mk1_schedule_frame(&fp->mouth_work, start, period);
 }
 
 /* A firmware mouth command takes the mouth over: stop the animation. Called with fp->lock held. */
@@ -919,14 +929,71 @@ static void mk1_mouth_release(struct mk1 *fp)
 	fp->mouth_shown_valid = false;
 }
 
+/* Read "<key>=<number>," at *s. */
+static bool icon_field(const char **s, const char *end, const char *key, u32 *val)
+{
+	size_t k = strlen(key);
+	const char *p = *s + k;
+
+	if (end - *s <= k || memcmp(*s, key, k) || !isdigit(*p))
+		return false;
+	for (*val = 0; p < end && isdigit(*p) && *val < 1000; p++)
+		*val = *val * 10 + *p - '0';
+	if (p == end || *p != ',')
+		return false;
+	*s = p + 1;
+	return true;
+}
+
+/*
+ * Draw a firmware icon string, "[x=N,][y=N,][cP=0|1,][cT=N,]WHdata", into fb
+ * as the firmware draws it (MycroftMouth::showIcon): W columns of H rows from
+ * column x and row y; cP=1 (the default) clears the mouth first. Each column
+ * is two characters 'A' + 4 bits, rows 0-3 then rows 4-7.
+ */
+static int mk1_draw_icon(u8 *fb, const char *s, size_t len)
+{
+	const char *end = s + len;
+	u32 x = 0, y = 0, clear = 1, unused, w, h, mask;
+
+	icon_field(&s, end, "x=", &x);
+	icon_field(&s, end, "y=", &y);
+	if (icon_field(&s, end, "cP=", &clear) && clear > 1)
+		return -EINVAL;
+	icon_field(&s, end, "cT=", &unused);
+	if (end - s < 2)
+		return -EINVAL;
+	w = s[0] - 'A';
+	h = s[1] - 'A';
+	s += 2;
+	if (s[-2] < 'A' || s[-1] < 'A' || !w || !h || h > MOUTH_H || end - s != 2 * w)
+		return -EINVAL;
+	for (const char *p = s; p < end; p++)
+		if (*p < 'A' || *p > 'P')
+			return -EINVAL;
+	if (clear)
+		memset(fb, 0, MOUTH_W);
+	mask = GENMASK(h - 1, 0);
+	for (u32 c = 0; c < w && x + c < MOUTH_W && y < MOUTH_H; c++) {
+		u32 col = (s[2 * c] - 'A') | (s[2 * c + 1] - 'A') << 4;
+
+		fb[x + c] = (fb[x + c] & ~(mask << y)) | (col & mask) << y;
+	}
+	return 0;
+}
+
 static int mk1_send_mouth(struct mk1 *fp, int mode)
 {
 	mk1_mouth_release(fp);
 	fp->mouth = mode;
 	fp->mouth_text[0] = 0;
-	fp->mouth_static = !strcmp(mouth_modes[mode], "smile");
-	if (fp->mouth_static)
-		return mk1_send(fp, "mouth.icon=" SMILE_ICON, 0);
+	if (!strcmp(mouth_modes[mode], "smile")) {
+		mk1_draw_icon(fp->mouth_fb, SMILE_ICON, strlen(SMILE_ICON));
+		return mk1_mouth_flush(fp);
+	}
+	fp->mouth_static = false;
+	/* the next animation starts from an empty mouth */
+	memset(fp->mouth_fb, 0, MOUTH_W);
 	return mk1_sendf(fp, 0, "mouth.%s", mouth_modes[mode]);
 }
 
@@ -1119,18 +1186,23 @@ static ssize_t pattern_period_ms_store(struct device *dev, struct device_attribu
 }
 
 /*
- * Firmware eye animations: "blink|narrow|widen [l|r|b]" and
- * "look|unlook [l|r|u|d|c]". They end with the eyes open in pattern_color,
- * so the pattern becomes "solid".
+ * Firmware eye commands, all in pattern_color:
+ *   "blink|narrow|widen [l|r|b]", "look|unlook [l|r|u|d|c]": an animation
+ *   that ends with the eyes open, so the pattern becomes "solid".
+ *   "fill N": pixels 0..N lit, the others dark (N 0..23; 23 opens the eyes).
+ *   "volume N": pixels 0..N of each eye lit for 3 s (N 0..11).
+ *   "spin [MS]": a firmware spin, forever or for MS ms and then dark.
+ * fill, volume and spin set the pattern to "off".
  */
 static ssize_t eyes_store(struct device *dev, struct device_attribute *attr,
 			  const char *buf, size_t count)
 {
 	static const char * const anims[] = { "blink", "narrow", "widen", "look", "unlook" };
 	struct mk1 *fp = mk1_from_dev(dev);
-	char tmp[16];
+	char tmp[24], cmd[32];
 	char *s, *name;
-	char side = 'b';
+	bool open_end;
+	u32 n = 0;
 	int ret;
 
 	if (count >= sizeof(tmp))
@@ -1139,23 +1211,41 @@ static ssize_t eyes_store(struct device *dev, struct device_attribute *attr,
 	tmp[count] = 0;
 	s = strim(tmp);
 	name = strsep(&s, " ");
-	if (s && *s) {
-		if (s[1] || !strchr(strcmp(name, "look") && strcmp(name, "unlook") ? "lrb" : "lrudc", s[0]))
+	open_end = match_string(anims, ARRAY_SIZE(anims), name) >= 0;
+	if (open_end) {
+		bool look = !strcmp(name, "look") || !strcmp(name, "unlook");
+		char side = 'b';
+
+		if (s && *s) {
+			if (s[1] || !strchr(look ? "lrudc" : "lrb", s[0]))
+				return -EINVAL;
+			side = s[0];
+		}
+		snprintf(cmd, sizeof(cmd), "eyes.%s=%c", name, side);
+	} else if (!strcmp(name, "spin")) {
+		if (s && *s && (kstrtou32(s, 10, &n) || !n || n > 600000))
 			return -EINVAL;
-		side = s[0];
-	}
-	if (match_string(anims, ARRAY_SIZE(anims), name) < 0)
+		if (n)
+			snprintf(cmd, sizeof(cmd), "eyes.spin=%u", n);
+		else
+			strscpy(cmd, "eyes.spin");
+	} else if (!strcmp(name, "fill") || !strcmp(name, "volume")) {
+		if (!s || kstrtou32(s, 10, &n) || n >= (name[0] == 'f' ? NUM_PIXELS : RING))
+			return -EINVAL;
+		snprintf(cmd, sizeof(cmd), "eyes.%s=%u", name, n);
+	} else {
 		return -EINVAL;
+	}
 
 	guard(mutex)(&fp->lock);
-	fp->pattern = PAT_SOLID;
+	fp->pattern = open_end ? PAT_SOLID : PAT_OFF;
 	cancel_delayed_work(&fp->pattern_work);
 	ret = mk1_sendf(fp, fp->fw->set_all_ms, "eyes.color=%u", mk1_scale(fp->color, 255, fp->brightness));
 	if (!ret)
-		ret = mk1_sendf(fp, 0, "eyes.%s=%c", name, side);
-	/* The animation redraws the eyes on its own and ends with them open. */
+		ret = mk1_send(fp, cmd, fp->fw->set_all_ms);
+	/* The firmware redraws the eyes on its own. */
 	fp->sent_valid = false;
-	fp->eyes_open = true;
+	fp->eyes_open = open_end;
 	return ret ?: count;
 }
 
@@ -1248,46 +1338,34 @@ static ssize_t mouth_text_store(struct device *dev, struct device_attribute *att
 }
 
 /*
- * The firmware icon string: "[x=N,][y=N,][cP=0|1,]WHdata". The firmware RX
- * buffer holds 64 bytes, so a long command goes out in two parts joined with
- * '$', as mycroft-core mouth.py does.
+ * An icon name from the table, or a firmware icon string of any length. The
+ * driver draws the icon into mouth_fb and sends the whole mouth.
  */
 static ssize_t mouth_icon_store(struct device *dev, struct device_attribute *attr,
 				const char *buf, size_t count)
 {
 	struct mk1 *fp = mk1_from_dev(dev);
 	const struct mk1_icon *icon;
-	char cmd[96];
 	size_t len = count;
-	int n, ret;
+	u8 fb[MOUTH_W];
+	int ret;
 
 	if (len && buf[len - 1] == '\n')
 		len--;
 	icon = mk1_find_icon(buf, len);
-	if (icon) {
-		guard(mutex)(&fp->lock);
-		mk1_mouth_release(fp);
-		fp->mouth_text[0] = 0;
-		memcpy(fp->mouth_fb, icon->cols, MOUTH_W);
-		return mk1_mouth_flush(fp) ?: count;
-	}
-	if (len < 2 || len > 58)	/* the firmware joins parts into 61 bytes */
-		return -EINVAL;
-	for (size_t i = 0; i < len; i++)
-		if (!isalnum(buf[i]) && buf[i] != '=' && buf[i] != ',')
-			return -EINVAL;
-
-	n = snprintf(cmd, sizeof(cmd), "mouth.icon=%.*s", (int)len, buf);
 	guard(mutex)(&fp->lock);
+	if (icon) {
+		memcpy(fb, icon->cols, MOUTH_W);
+	} else {
+		memcpy(fb, fp->mouth_fb, MOUTH_W);
+		ret = mk1_draw_icon(fb, buf, len);
+		if (ret)
+			return ret;
+	}
 	mk1_mouth_release(fp);
 	fp->mouth_text[0] = 0;
-	fp->mouth_static = true;
-	if (n <= 60)
-		return mk1_send(fp, cmd, 0) ?: count;
-	ret = mk1_sendf(fp, 0, "%.*s$", ICON_SPLIT, cmd);
-	if (!ret)
-		ret = mk1_sendf(fp, 0, "mouth.icon=$%s", cmd + ICON_SPLIT);
-	return ret ?: count;
+	memcpy(fp->mouth_fb, fb, MOUTH_W);
+	return mk1_mouth_flush(fp) ?: count;
 }
 
 static ssize_t event_show(struct device *dev, struct device_attribute *attr, char *buf)
