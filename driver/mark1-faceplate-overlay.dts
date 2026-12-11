@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR GPL-2.0-only
 // Mycroft Mark 1 faceplate Arduino on the PL011 UART (GPIO14 TXD, GPIO15 RXD).
 // GPIO22 is the Arduino RESET (active low), as in the firmware's avrdude-gpio.conf.
 // Load after dtoverlay=miniuart-bt, which gives the PL011 to GPIO14/15.
