@@ -138,7 +138,7 @@ static const char * const cap_names[] = {
 #define FALLING_DOTS		10
 #define PARTICLES		5
 #define GOL_SEED_CELLS		100
-#define GOL_STALL_FRAMES	20
+#define GOL_STALL_FRAMES	4
 
 struct mk1_icon {
 	const char *name;
@@ -286,6 +286,7 @@ struct mk1 {
 	u8 mouth_rule;
 	bool mouth_static;		/* the firmware shows text or an icon and ignores visemes */
 	u8 mouth_fb[MOUTH_W];
+	u8 anim_prev[MOUTH_W];		/* game_of_life: the frame before mouth_fb */
 	u8 mouth_shown[MOUTH_W];
 	bool mouth_shown_valid;
 	s8 anim_dx, anim_dy;

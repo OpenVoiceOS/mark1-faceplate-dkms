@@ -143,7 +143,7 @@ static void fb_randomize(struct mk1 *fp, u8 *fb, int cells)
 		       mk1_rand(fp, 2));
 }
 
-/* Conway's game of life without wrap at the edges. A dead or stuck board starts again. */
+/* Conway's game of life without wrap at the edges. A dead, still or blinking board starts again. */
 static void anim_game_of_life(struct mk1 *fp)
 {
 	u8 next[MOUTH_W];
@@ -160,10 +160,12 @@ static void anim_game_of_life(struct mk1 *fp)
 				next[x] |= BIT(y);
 		}
 	}
-	if (!memcmp(next, fp->mouth_fb, MOUTH_W) || fb_empty(next))
+	/* a still life, or a blinker that repeats every second frame */
+	if (!memcmp(next, fp->mouth_fb, MOUTH_W) || !memcmp(next, fp->anim_prev, MOUTH_W))
 		fp->anim_count++;
 	else
 		fp->anim_count = 0;
+	memcpy(fp->anim_prev, fp->mouth_fb, MOUTH_W);
 	memcpy(fp->mouth_fb, next, MOUTH_W);
 	if (fb_empty(next) || fp->anim_count > GOL_STALL_FRAMES) {
 		fb_randomize(fp, fp->mouth_fb, GOL_SEED_CELLS);
