@@ -1,9 +1,11 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
 # Run as root. Removes everything that install.sh added. Reboot to release the UART.
 set -eu
 [ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 1; }
 VER=$(sed -n 's/^PACKAGE_VERSION="\(.*\)"$/\1/p' "$(dirname "$0")/dkms.conf")
 systemctl disable mark1-faceplate-boot.service mark1-faceplate-up.service mark1-faceplate-shutdown.service 2>/dev/null || true
+rm -f /etc/systemd/system/*.target.wants/mark1-faceplate-stage@*.service /etc/systemd/system/mark1-faceplate-stage@.service
 rm -f /etc/systemd/system/mark1-faceplate-boot.service /etc/systemd/system/mark1-faceplate-up.service \
 	/etc/systemd/system/mark1-faceplate-shutdown.service /usr/local/sbin/mark1-faceplate \
 	/etc/modprobe.d/mark1-faceplate.conf /etc/udev/rules.d/99-mark1-faceplate.rules \

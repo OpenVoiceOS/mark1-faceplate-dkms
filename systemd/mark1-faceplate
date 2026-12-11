@@ -1,10 +1,11 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
 # Usage: mark1-faceplate PATTERN [RRGGBB [PERIOD_MS [VALUE [RRGGBB2]]]]
 #        mark1-faceplate mouth reset|talk|think|listen|smile|faketalk
 #        mark1-faceplate text TEXT
 #        mark1-faceplate anim NAME|none
 #        mark1-faceplate icon NAME
-#        mark1-faceplate stage boot|up|shutdown
+#        mark1-faceplate stage boot|local-fs|sysinit|basic|network-online|multi-user|up|shutdown
 #        mark1-faceplate pixeltest
 # Waits up to 10 s for the mark1-faceplate driver, then writes its attributes.
 set -eu
@@ -15,6 +16,29 @@ for _ in $(seq 100); do
 	sleep 0.1
 done
 [ -n "${dir:-}" ] || { echo "mark1-faceplate driver not found" >&2; exit 1; }
+
+# A boot stage that finishes after OVOS took the eyes over leaves the face alone.
+booting() {
+	case $(cat "${dir}pattern") in
+		breathe | progress) return 0 ;;
+		*) return 1 ;;
+	esac
+}
+
+# The eyes go dark in 10 steps over 2 s, while the mouth shows TEXT. The face is dark at the end.
+goodbye() {
+	echo "$1" > "${dir}mouth_text"
+	echo ffa000 > "${dir}pattern_color"
+	echo solid > "${dir}pattern"
+	for b in 230 200 170 140 110 85 60 40 20 0; do
+		echo "$b" > "${dir}pattern_brightness"
+		sleep 0.2
+	done
+	echo off > "${dir}pattern"
+	echo 255 > "${dir}pattern_brightness"
+	echo reset > "${dir}mouth"
+}
+
 case $1 in
 	mouth) echo "$2" > "${dir}mouth"; exit 0 ;;
 	text) echo "$2" > "${dir}mouth_text"; exit 0 ;;
@@ -40,17 +64,19 @@ case $1 in
 	stage)
 		case $2 in
 			boot)
-				# clear what an earlier run left on the eyes, then breathe
-				echo 706569 > "${dir}pattern_color"
-				echo solid > "${dir}pattern"
 				# the driver runs the boot mouth animation (module parameter boot_mouth)
 				set -- breathe 0040ff 3000 ;;
+			local-fs) booting || exit 0; set -- progress 0040ff 1500 20 000010 ;;
+			sysinit) booting || exit 0; set -- progress 0040ff 1500 40 000010 ;;
+			basic) booting || exit 0; set -- progress 0040ff 1500 55 000010 ;;
+			network-online) booting || exit 0; set -- progress 00c0c0 1500 75 000010 ;;
+			multi-user) booting || exit 0; set -- progress 00c0c0 1500 90 000010 ;;
 			up)
-				# OVOS can take the face over before this stage; then leave it alone.
-				[ "$(cat "${dir}pattern")" = breathe ] || exit 0
+				booting || exit 0
 				# mouth reset also stops the boot animation
-				echo reset > "${dir}mouth"; set -- solid 706569 ;;
-			shutdown) echo goodbye > "${dir}mouth_text"; set -- breathe ffa000 2000 ;;
+				echo reset > "${dir}mouth"
+				set -- solid 706569 ;;
+			shutdown) goodbye bye; exit 0 ;;
 			*) echo "unknown stage $2" >&2; exit 1 ;;
 		esac ;;
 esac

@@ -1,6 +1,9 @@
 #!/bin/sh
-# Root steps for testing on the Mark 1. Usage: sudo sh mark1-root.sh deps|load|unload|install|uninstall
+# SPDX-License-Identifier: MIT
+# Root steps for testing on the Mark 1. Usage: sh mark1-root.sh deps|load|unload|install|reload|journal|uninstall (as root)
 # load/unload apply the overlay at runtime with dtoverlay; install + reboot is the reliable path.
+# reload installs the module again and binds the new build without a reboot.
+# journal keeps the journal on disk, so that journalctl -b -1 shows the last shutdown.
 set -eu
 [ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 1; }
 cd "$(dirname "$0")/driver"
@@ -17,6 +20,18 @@ case ${1:-} in
 		rmmod mark1_faceplate || true
 		dtoverlay -r mark1-faceplate || true ;;
 	install) sh ./install.sh ;;
+	reload)
+		make mark1-faceplate.dtbo
+		sh ./install.sh
+		modprobe -r mark1_faceplate
+		modprobe mark1_faceplate
+		sleep 4
+		dmesg | grep mark1 | tail -5 ;;
+	journal)
+		mkdir -p /var/log/journal
+		systemd-tmpfiles --create --prefix /var/log/journal
+		systemctl restart systemd-journald
+		journalctl --list-boots | tail -2 ;;
 	uninstall) sh ./uninstall.sh ;;
-	*) echo "usage: $0 deps|load|unload|install|uninstall" >&2; exit 1 ;;
+	*) echo "usage: $0 deps|load|unload|install|reload|journal|uninstall" >&2; exit 1 ;;
 esac

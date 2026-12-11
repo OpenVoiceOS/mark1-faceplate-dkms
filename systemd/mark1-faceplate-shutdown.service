@@ -1,10 +1,12 @@
+# SPDX-License-Identifier: MIT
 [Unit]
-Description=Mark 1 faceplate shutdown face
+Description=Mark 1 faceplate goodbye face
 DefaultDependencies=no
 Before=shutdown.target reboot.target halt.target poweroff.target
 
 [Service]
 Type=oneshot
+TimeoutStartSec=10
 ExecStart=/usr/local/sbin/mark1-faceplate stage shutdown
 
 [Install]
