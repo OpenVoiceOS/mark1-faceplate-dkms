@@ -33,7 +33,7 @@ The firmware applies its own brightness on top (default 30 of 255, set with the 
 | :--- | :--- |
 | `mouth` | `reset talk think listen smile faketalk` |
 | `mouth_text` | up to 48 printable ASCII characters; the firmware scrolls long text |
-| `mouth_icon` | a firmware icon string, `[x=N,][y=N,][cP=0,]WHdata`, up to 58 characters |
+| `mouth_icon` | an icon name (see [animations.md](animations.md)), or a firmware icon string, `[x=N,][y=N,][cP=0,]WHdata`, up to 58 characters |
 
 Firmware 1.4.2 has no `mouth.smile` command. The driver shows a 16x8 smile icon.
 
@@ -58,4 +58,6 @@ The input device "Mycroft Mark 1 faceplate" sends `BTN_0` (press and release) fo
 | :--- | :--- | :--- |
 | `boot_animation` | 0 | at probe, eyes `breathe` and mouth `think` |
 | `boot_color` | 0x0040ff | the first `pattern_color` |
+| `boot_mouth` | random | with `boot_animation`: `random`, `think` or a name from `mouth_anims` |
+| `boot_seed` | 0 | the seed of the boot mouth; 0 picks one at random |
 | `watch_s` | 0 | thalovant 1.6: the face sleeps after this many seconds without a command; 0 never |

@@ -32,6 +32,7 @@
 #include <linux/mod_devicetable.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
+#include <linux/prandom.h>
 #include <linux/random.h>
 #include <linux/serdev.h>
 #include <linux/spinlock.h>
@@ -81,6 +82,12 @@ MODULE_PARM_DESC(boot_animation, "Breathe the eyes and animate the mouth from pr
 static uint boot_color = 0x0040ff;
 module_param(boot_color, uint, 0444);
 MODULE_PARM_DESC(boot_color, "Default pattern colour, 0xRRGGBB");
+static char *boot_mouth = "random";
+module_param(boot_mouth, charp, 0444);
+MODULE_PARM_DESC(boot_mouth, "Boot mouth with boot_animation: random, think, or a mouth_anims name");
+static uint boot_seed;
+module_param(boot_seed, uint, 0444);
+MODULE_PARM_DESC(boot_seed, "Seed of the boot mouth animation; 0 picks one at random");
 static uint watch_s;
 module_param(watch_s, uint, 0444);
 MODULE_PARM_DESC(watch_s, "Firmware with system.watch: the face sleeps after this many seconds without a command; 0 never");
@@ -101,6 +108,58 @@ static const char * const cap_names[] = {
 	"quiet_answers", "baud19200", "native_pulse", "native_flash", "fade",
 	"mouth_level", "lips", "mouth_speed", "watch", "mic_mute",
 };
+
+/*
+ * Mouth framebuffer and animations. Ported from OpenVoiceOS/ovos-mark1-utils
+ * (ovos_mark1/faceplate, Apache-2.0) to fixed-size integer code.
+ *
+ * mouth_fb holds one byte per column, bit 0 = top row, 1 = lit. A frame goes
+ * out as "mouth.icon=aI<64 chars>": width 'a' (32), height 'I' (8), then two
+ * characters per column, 'A' + rows 0-3 and 'A' + rows 4-7. The stock firmware
+ * takes 60 characters of one icon line, so the driver splits the line in two
+ * parts joined with '$', as mycroft-core mouth.py does.
+ */
+#define MOUTH_W			32
+#define MOUTH_H			8
+#define MOUTH_ICON_CMD_LEN	(11 + 2 + 2 * MOUTH_W)	/* "mouth.icon=" "aI" data */
+#define MOUTH_RENDER_MS		10	/* HT1632 clear and redraw on the Arduino, an estimate */
+#define MOUTH_PERIOD_MIN_MS	40
+#define MOUTH_PERIOD_DEFAULT_MS	300
+#define MOUTH_PERIOD_MAX_MS	5000
+#define FALLING_DOTS		10
+#define PARTICLES		5
+#define GOL_SEED_CELLS		100
+#define GOL_STALL_FRAMES	20
+
+struct mk1_icon {
+	const char *name;
+	u8 cols[MOUTH_W];
+};
+
+#include "mouth-icons.h"
+
+enum mk1_mouth_anim {
+	ANIM_NONE, ANIM_HSCROLL, ANIM_VSCROLL, ANIM_LEFTRIGHT, ANIM_UPDOWN,
+	ANIM_COLLISION_BOX, ANIM_SQUARE_WAVE, ANIM_STRAY_DOT, ANIM_FALLING_DOTS,
+	ANIM_PARTICLE_BOX, ANIM_PARTICLE_SHOOTER, ANIM_GAME_OF_LIFE,
+	ANIM_LANGTONS_ANT, ANIM_LANGTONS_OSCILLATOR, ANIM_LANGTONS_TRAIL,
+	ANIM_ELEMENTARY_AUTOMATON,
+	ANIM_COUNT
+};
+static const char * const mouth_anim_names[] = {
+	"none", "hscroll", "vscroll", "leftright", "updown",
+	"collision_box", "square_wave", "stray_dot", "falling_dots",
+	"particle_box", "particle_shooter", "game_of_life",
+	"langtons_ant", "langtons_oscillator", "langtons_trail",
+	"elementary_automaton",
+};
+static_assert(ARRAY_SIZE(mouth_anim_names) == ANIM_COUNT);
+
+struct mk1_dot {
+	s8 x, y, dx, dy;	/* an ant uses dx, dy as its heading */
+	bool reverse;		/* an ant that turns the other way */
+};
+
 
 struct mk1_fw {
 	const char *name;
@@ -177,6 +236,18 @@ struct mk1 {
 	int mouth;
 	char mouth_text[TEXT_MAX + 1];
 	u32 lips, speed_ms;
+	struct delayed_work mouth_work;
+	struct rnd_state rnd;		/* mouth animations: reproducible from boot_seed */
+	int mouth_anim;
+	u32 mouth_period_ms;
+	u8 mouth_rule;
+	u8 mouth_fb[MOUTH_W];
+	u8 mouth_shown[MOUTH_W];
+	bool mouth_shown_valid;
+	s8 anim_dx, anim_dy;
+	int anim_count;
+	struct mk1_dot dots[PARTICLES];
+	int n_dots;
 
 	spinlock_t rx_lock;		/* the fields below */
 	char line[LINE_MAX];
@@ -670,8 +741,408 @@ static int mk1_set_pattern(struct mk1 *fp, enum mk1_pattern pat)
 	return ret ?: mk1_apply(fp);
 }
 
+static u32 mk1_rand(struct mk1 *fp, u32 n)
+{
+	return prandom_u32_state(&fp->rnd) % n;
+}
+
+static bool fb_get(const u8 *fb, int x, int y)
+{
+	return fb[x] >> y & 1;
+}
+
+static void fb_put(u8 *fb, int x, int y, bool on)
+{
+	if (on)
+		fb[x] |= BIT(y);
+	else
+		fb[x] &= ~BIT(y);
+}
+
+/* Shift the picture by dx, dy. Wrap moves what leaves one side in at the other. */
+static void fb_shift(u8 *fb, int dx, int dy, bool wrap)
+{
+	u8 old[MOUTH_W];
+
+	memcpy(old, fb, MOUTH_W);
+	for (int x = 0; x < MOUTH_W; x++) {
+		int sx = x - dx;
+		u8 col;
+
+		if (sx < 0 || sx >= MOUTH_W) {
+			if (!wrap) {
+				fb[x] = 0;
+				continue;
+			}
+			sx = (sx + MOUTH_W) % MOUTH_W;
+		}
+		col = old[sx];
+		if (dy > 0)
+			col = wrap ? (u8)(col << 1 | col >> 7) : (u8)(col << 1);
+		else if (dy < 0)
+			col = wrap ? (u8)(col >> 1 | col << 7) : (u8)(col >> 1);
+		fb[x] = col;
+	}
+}
+
+static bool fb_empty(const u8 *fb)
+{
+	return !memchr_inv(fb, 0, MOUTH_W);
+}
+
+/* Bounce the picture off the edges; the direction turns when the picture touches one. */
+static void anim_bounce(struct mk1 *fp, bool horizontal, bool vertical)
+{
+	u8 rows = 0;
+	bool left = fp->mouth_fb[0], right = fp->mouth_fb[MOUTH_W - 1];
+
+	for (int x = 0; x < MOUTH_W; x++)
+		rows |= fp->mouth_fb[x];
+	if (horizontal) {
+		if (left && right)
+			fp->anim_dx = 0;
+		else if (right)
+			fp->anim_dx = -1;
+		else if (left)
+			fp->anim_dx = 1;
+		else if (!fp->anim_dx)
+			fp->anim_dx = 1;
+	}
+	if (vertical) {
+		bool top = rows & BIT(0), bottom = rows & BIT(MOUTH_H - 1);
+
+		if (top && bottom)
+			fp->anim_dy = 0;
+		else if (bottom)
+			fp->anim_dy = -1;
+		else if (top)
+			fp->anim_dy = 1;
+		else if (!fp->anim_dy)
+			fp->anim_dy = 1;
+	}
+	fb_shift(fp->mouth_fb, horizontal ? fp->anim_dx : 0, vertical ? fp->anim_dy : 0, false);
+}
+
+static s8 random_step(struct mk1 *fp)
+{
+	return mk1_rand(fp, 2) ? 1 : -1;
+}
+
+static void anim_particle_box(struct mk1 *fp)
+{
+	memset(fp->mouth_fb, 0, MOUTH_W);
+	for (int i = 0; i < PARTICLES; i++) {
+		struct mk1_dot *p = &fp->dots[i];
+
+		if (p->x + p->dx < 0 || p->x + p->dx >= MOUTH_W)
+			p->dx = -p->dx;
+		if (p->y + p->dy < 0 || p->y + p->dy >= MOUTH_H)
+			p->dy = -p->dy;
+		p->x += p->dx;
+		p->y += p->dy;
+		fb_put(fp->mouth_fb, p->x, p->y, true);
+	}
+}
+
+/* A two-column shooter at the left edge goes up and down and fires dots to the right. */
+static void anim_particle_shooter(struct mk1 *fp)
+{
+	struct mk1_dot *gun = &fp->dots[0];
+	u8 shots = 0;
+
+	for (int x = 2; x < MOUTH_W; x++)
+		shots |= fp->mouth_fb[x];
+	/* the shots move one column right and leave at the edge */
+	memmove(fp->mouth_fb + 3, fp->mouth_fb + 2, MOUTH_W - 3);
+	fp->mouth_fb[2] = 0;
+	if (gun->y + gun->dy < 1 || gun->y + gun->dy > MOUTH_H - 2)
+		gun->dy = -gun->dy;
+	gun->y += gun->dy;
+	fp->mouth_fb[0] = 7 << (gun->y - 1);
+	fp->mouth_fb[1] = BIT(gun->y);
+	if (!shots || ++fp->anim_count >= 1 + mk1_rand(fp, 20)) {
+		fp->mouth_fb[2] = BIT(gun->y);
+		fp->anim_count = 0;
+	}
+}
+
+static void anim_falling_dots(struct mk1 *fp)
+{
+	int n = 0;
+
+	fb_shift(fp->mouth_fb, 0, 1, false);
+	for (int x = 0; x < MOUTH_W; x++)
+		n += hweight8(fp->mouth_fb[x]);
+	if (n < FALLING_DOTS && mk1_rand(fp, 2))
+		fb_put(fp->mouth_fb, mk1_rand(fp, MOUTH_W), 0, true);
+}
+
+static void fb_randomize(struct mk1 *fp, u8 *fb, int cells)
+{
+	for (int i = 0; i < cells; i++)
+		fb_put(fb, mk1_rand(fp, MOUTH_W), mk1_rand(fp, MOUTH_H),
+		       mk1_rand(fp, 2));
+}
+
+/* Conway's game of life without wrap at the edges. A dead or stuck board starts again. */
+static void anim_game_of_life(struct mk1 *fp)
+{
+	u8 next[MOUTH_W];
+
+	for (int x = 0; x < MOUTH_W; x++) {
+		next[x] = 0;
+		for (int y = 0; y < MOUTH_H; y++) {
+			int n = 0;
+
+			for (int i = max(x - 1, 0); i <= min(x + 1, MOUTH_W - 1); i++)
+				for (int j = max(y - 1, 0); j <= min(y + 1, MOUTH_H - 1); j++)
+					n += (i != x || j != y) && fb_get(fp->mouth_fb, i, j);
+			if (n == 3 || (n == 2 && fb_get(fp->mouth_fb, x, y)))
+				next[x] |= BIT(y);
+		}
+	}
+	if (!memcmp(next, fp->mouth_fb, MOUTH_W) || fb_empty(next))
+		fp->anim_count++;
+	else
+		fp->anim_count = 0;
+	memcpy(fp->mouth_fb, next, MOUTH_W);
+	if (fb_empty(next) || fp->anim_count > GOL_STALL_FRAMES) {
+		fb_randomize(fp, fp->mouth_fb, GOL_SEED_CELLS);
+		fp->anim_count = 0;
+	}
+}
+
+/* Langton's ant on a torus: turn right on a dark cell, left on a lit one, flip the cell, step. */
+static void anim_langton(struct mk1 *fp)
+{
+	for (int i = 0; i < fp->n_dots; i++) {
+		struct mk1_dot *a = &fp->dots[i];
+		bool lit = fb_get(fp->mouth_fb, a->x, a->y);
+		s8 dx = a->dx;
+
+		if (lit != a->reverse) {	/* left: (dx, dy) -> (dy, -dx) */
+			a->dx = a->dy;
+			a->dy = -dx;
+		} else {			/* right: (dx, dy) -> (-dy, dx) */
+			a->dx = -a->dy;
+			a->dy = dx;
+		}
+		fb_put(fp->mouth_fb, a->x, a->y, !lit);
+		a->x = (a->x + a->dx + MOUTH_W) % MOUTH_W;
+		a->y = (a->y + a->dy + MOUTH_H) % MOUTH_H;
+	}
+}
+
+/* A one-dimensional automaton with Wolfram rule mouth_rule: each new row enters at the bottom. */
+static void anim_elementary(struct mk1 *fp)
+{
+	u8 last = MOUTH_H - 1;
+	bool row[MOUTH_W], same = true;
+
+	for (int x = 0; x < MOUTH_W; x++) {
+		int l = x > 0 && fb_get(fp->mouth_fb, x - 1, last);
+		int c = fb_get(fp->mouth_fb, x, last);
+		int r = x < MOUTH_W - 1 && fb_get(fp->mouth_fb, x + 1, last);
+
+		row[x] = fp->mouth_rule >> (l << 2 | c << 1 | r) & 1;
+		same &= row[x] == c;
+	}
+	fb_shift(fp->mouth_fb, 0, -1, false);
+	for (int x = 0; x < MOUTH_W; x++)
+		fb_put(fp->mouth_fb, x, last, row[x]);
+	/* a row that stays the same, or a dark one, starts again from one lit cell */
+	if (same || !memchr_inv(row, 0, sizeof(row))) {
+		if (++fp->anim_count > MOUTH_H) {
+			memset(fp->mouth_fb, 0, MOUTH_W);
+			fb_put(fp->mouth_fb, MOUTH_W / 2, last, true);
+			fp->anim_count = 0;
+		}
+	} else {
+		fp->anim_count = 0;
+	}
+}
+
+static void anim_step(struct mk1 *fp)
+{
+	switch (fp->mouth_anim) {
+	case ANIM_HSCROLL:
+	case ANIM_SQUARE_WAVE:
+		fb_shift(fp->mouth_fb, 1, 0, true);
+		break;
+	case ANIM_VSCROLL:
+		fb_shift(fp->mouth_fb, 0, 1, true);
+		break;
+	case ANIM_LEFTRIGHT:
+		anim_bounce(fp, true, false);
+		break;
+	case ANIM_UPDOWN:
+		anim_bounce(fp, false, true);
+		break;
+	case ANIM_COLLISION_BOX:
+	case ANIM_STRAY_DOT:
+		anim_bounce(fp, true, true);
+		break;
+	case ANIM_FALLING_DOTS:
+		anim_falling_dots(fp);
+		break;
+	case ANIM_PARTICLE_BOX:
+		anim_particle_box(fp);
+		break;
+	case ANIM_PARTICLE_SHOOTER:
+		anim_particle_shooter(fp);
+		break;
+	case ANIM_GAME_OF_LIFE:
+		anim_game_of_life(fp);
+		break;
+	case ANIM_LANGTONS_ANT:
+	case ANIM_LANGTONS_OSCILLATOR:
+	case ANIM_LANGTONS_TRAIL:
+		anim_langton(fp);
+		break;
+	case ANIM_ELEMENTARY_AUTOMATON:
+		anim_elementary(fp);
+		break;
+	default:
+		break;
+	}
+}
+
+static void anim_add_ant(struct mk1 *fp, int x, int y, int dx, int dy, bool reverse)
+{
+	fp->dots[fp->n_dots++] = (struct mk1_dot){ x, y, dx, dy, reverse };
+}
+
+/* The first frame of an animation. The scroll and bounce animations move the picture that is shown. */
+static void anim_start(struct mk1 *fp)
+{
+	u8 *fb = fp->mouth_fb;
+
+	fp->anim_dx = 0;
+	fp->anim_dy = 0;
+	fp->anim_count = 0;
+	fp->n_dots = 0;
+	switch (fp->mouth_anim) {
+	case ANIM_SQUARE_WAVE:
+		/* a square wave between rows 2 and 5, with an edge every 4 columns */
+		for (int x = 0; x < MOUTH_W; x++)
+			fb[x] = x % 4 == 0 ? 0x3c : (x / 4) % 2 ? BIT(5) : BIT(2);
+		break;
+	case ANIM_STRAY_DOT:
+		memset(fb, 0, MOUTH_W);
+		fb_put(fb, mk1_rand(fp, MOUTH_W), mk1_rand(fp, MOUTH_H), true);
+		fp->anim_dx = random_step(fp);
+		fp->anim_dy = random_step(fp);
+		break;
+	case ANIM_FALLING_DOTS:
+		memset(fb, 0, MOUTH_W);
+		break;
+	case ANIM_PARTICLE_BOX:
+		for (int i = 0; i < PARTICLES; i++)
+			fp->dots[i] = (struct mk1_dot){
+				mk1_rand(fp, MOUTH_W), mk1_rand(fp, MOUTH_H),
+				random_step(fp), random_step(fp), false };
+		fp->n_dots = PARTICLES;
+		break;
+	case ANIM_PARTICLE_SHOOTER:
+		memset(fb, 0, MOUTH_W);
+		fp->dots[0] = (struct mk1_dot){ 0, 1, 0, 1, false };
+		fp->n_dots = 1;
+		break;
+	case ANIM_GAME_OF_LIFE:
+		if (fb_empty(fb))
+			fb_randomize(fp, fb, GOL_SEED_CELLS);
+		break;
+	case ANIM_LANGTONS_ANT:
+		anim_add_ant(fp, mk1_rand(fp, MOUTH_W), mk1_rand(fp, MOUTH_H),
+			     1, 0, false);
+		break;
+	case ANIM_LANGTONS_OSCILLATOR:
+		/* two ants on one column, the lower one heading down, the upper one up */
+		memset(fb, 0, MOUTH_W);
+		anim_add_ant(fp, MOUTH_W / 2, MOUTH_H / 2, 0, 1, false);
+		anim_add_ant(fp, MOUTH_W / 2, MOUTH_H / 2 - 1, 0, -1, false);
+		break;
+	case ANIM_LANGTONS_TRAIL:
+		/* an ant and a reversed ant, back to back */
+		memset(fb, 0, MOUTH_W);
+		anim_add_ant(fp, MOUTH_W / 2, MOUTH_H / 2 - 1, 0, -1, false);
+		anim_add_ant(fp, MOUTH_W / 2, MOUTH_H / 2, 0, 1, true);
+		break;
+	case ANIM_ELEMENTARY_AUTOMATON:
+		memset(fb, 0, MOUTH_W);
+		fb_put(fb, MOUTH_W / 2, MOUTH_H - 1, true);
+		break;
+	default:
+		break;
+	}
+}
+
+/* Shortest time between two mouth frames that the link carries. */
+static unsigned int mk1_mouth_frame_ms(const struct mk1 *fp)
+{
+	unsigned int bytes = MOUTH_ICON_CMD_LEN + 1;
+
+	if (fp->quiet)
+		return DIV_ROUND_UP(bytes * 10 * MSEC_PER_SEC, fp->baud) + MOUTH_RENDER_MS;
+	/* two lines, each echoed with ECHO_EXTRA more bytes, and the "$" and "mouth.icon=$" of the split */
+	if (MOUTH_ICON_CMD_LEN > fp->fw->max_line)
+		bytes += 1 + 12 + 1;
+	return DIV_ROUND_UP((bytes + 2 * ECHO_EXTRA) * 10 * MSEC_PER_SEC, fp->baud) + MOUTH_RENDER_MS;
+}
+
+/* Send mouth_fb when it differs from what the mouth shows. Called with fp->lock held. */
+static int mk1_mouth_flush(struct mk1 *fp)
+{
+	char cmd[MOUTH_ICON_CMD_LEN + 1];
+	char *p = cmd + sprintf(cmd, "mouth.icon=%c%c", 'A' + MOUTH_W, 'A' + MOUTH_H);
+	int ret;
+
+	if (fp->mouth_shown_valid && !memcmp(fp->mouth_shown, fp->mouth_fb, MOUTH_W))
+		return 0;
+	for (int x = 0; x < MOUTH_W; x++) {
+		*p++ = 'A' + (fp->mouth_fb[x] & 0xf);
+		*p++ = 'A' + (fp->mouth_fb[x] >> 4);
+	}
+	*p = 0;
+	if (MOUTH_ICON_CMD_LEN <= fp->fw->max_line) {
+		ret = mk1_send(fp, cmd, MOUTH_RENDER_MS);
+	} else {
+		ret = mk1_sendf(fp, 0, "%.*s$", ICON_SPLIT, cmd);
+		if (!ret)
+			ret = mk1_sendf(fp, MOUTH_RENDER_MS, "mouth.icon=$%s", cmd + ICON_SPLIT);
+	}
+	if (ret)
+		return ret;
+	memcpy(fp->mouth_shown, fp->mouth_fb, MOUTH_W);
+	fp->mouth_shown_valid = true;
+	return 0;
+}
+
+static void mk1_mouth_frame(struct work_struct *work)
+{
+	struct mk1 *fp = container_of(to_delayed_work(work), struct mk1, mouth_work);
+	unsigned int period;
+
+	guard(mutex)(&fp->lock);
+	if (fp->mouth_anim == ANIM_NONE)
+		return;
+	anim_step(fp);
+	mk1_mouth_flush(fp);
+	period = max(fp->mouth_period_ms, mk1_mouth_frame_ms(fp));
+	schedule_delayed_work(&fp->mouth_work, msecs_to_jiffies(period));
+}
+
+/* A firmware mouth command takes the mouth over: stop the animation. Called with fp->lock held. */
+static void mk1_mouth_release(struct mk1 *fp)
+{
+	fp->mouth_anim = ANIM_NONE;
+	cancel_delayed_work(&fp->mouth_work);
+	fp->mouth_shown_valid = false;
+}
+
 static int mk1_send_mouth(struct mk1 *fp, int mode)
 {
+	mk1_mouth_release(fp);
 	fp->mouth = mode;
 	fp->mouth_text[0] = 0;
 	if (!strcmp(mouth_modes[mode], "smile"))
@@ -988,6 +1459,7 @@ static ssize_t mouth_text_store(struct device *dev, struct device_attribute *att
 			return -EINVAL;
 
 	guard(mutex)(&fp->lock);
+	mk1_mouth_release(fp);
 	memcpy(fp->mouth_text, buf, len);
 	fp->mouth_text[len] = 0;
 	ret = mk1_sendf(fp, 0, "mouth.text=%s", fp->mouth_text);
@@ -1009,6 +1481,15 @@ static ssize_t mouth_icon_store(struct device *dev, struct device_attribute *att
 
 	if (len && buf[len - 1] == '\n')
 		len--;
+	for (int i = 0; i < ARRAY_SIZE(mouth_icons); i++) {
+		if (strlen(mouth_icons[i].name) != len || memcmp(mouth_icons[i].name, buf, len))
+			continue;
+		guard(mutex)(&fp->lock);
+		mk1_mouth_release(fp);
+		fp->mouth_text[0] = 0;
+		memcpy(fp->mouth_fb, mouth_icons[i].cols, MOUTH_W);
+		return mk1_mouth_flush(fp) ?: count;
+	}
 	if (len < 2 || len > 58)	/* the firmware joins parts into 61 bytes */
 		return -EINVAL;
 	for (size_t i = 0; i < len; i++)
@@ -1017,6 +1498,7 @@ static ssize_t mouth_icon_store(struct device *dev, struct device_attribute *att
 
 	n = snprintf(cmd, sizeof(cmd), "mouth.icon=%.*s", (int)len, buf);
 	guard(mutex)(&fp->lock);
+	mk1_mouth_release(fp);
 	fp->mouth_text[0] = 0;
 	if (n <= 60)
 		return mk1_send(fp, cmd, 0) ?: count;
@@ -1032,6 +1514,122 @@ static ssize_t event_show(struct device *dev, struct device_attribute *attr, cha
 
 	guard(spinlock_irqsave)(&fp->rx_lock);
 	return sysfs_emit(buf, "%s\n", fp->event);
+}
+
+static ssize_t mouth_frame_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct mk1 *fp = mk1_from_dev(dev);
+
+	guard(mutex)(&fp->lock);
+	return sysfs_emit(buf, "%*phN\n", MOUTH_W, fp->mouth_fb);
+}
+
+/* 64 hex digits: 32 columns from the left, one byte each, bit 0 = top row. */
+static ssize_t mouth_frame_store(struct device *dev, struct device_attribute *attr,
+				 const char *buf, size_t count)
+{
+	struct mk1 *fp = mk1_from_dev(dev);
+	u8 fb[MOUTH_W];
+	size_t len = count;
+
+	if (len && buf[len - 1] == '\n')
+		len--;
+	if (len != 2 * MOUTH_W || hex2bin(fb, buf, MOUTH_W))
+		return -EINVAL;
+	guard(mutex)(&fp->lock);
+	/* an animation keeps running from the new picture */
+	fp->mouth_text[0] = 0;
+	memcpy(fp->mouth_fb, fb, MOUTH_W);
+	return mk1_mouth_flush(fp) ?: count;
+}
+
+static int mk1_start_mouth_anim(struct mk1 *fp, int anim)
+{
+	if (anim == ANIM_NONE) {
+		mk1_mouth_release(fp);
+		return 0;
+	}
+	fp->mouth_text[0] = 0;
+	fp->mouth_anim = anim;
+	anim_start(fp);
+	mod_delayed_work(system_wq, &fp->mouth_work, 0);
+	return 0;
+}
+
+static ssize_t mouth_anim_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct mk1 *fp = mk1_from_dev(dev);
+
+	guard(mutex)(&fp->lock);
+	return sysfs_emit(buf, "%s\n", mouth_anim_names[fp->mouth_anim]);
+}
+
+static ssize_t mouth_anim_store(struct device *dev, struct device_attribute *attr,
+				const char *buf, size_t count)
+{
+	struct mk1 *fp = mk1_from_dev(dev);
+	int anim = __sysfs_match_string(mouth_anim_names, ARRAY_SIZE(mouth_anim_names), buf);
+
+	if (anim < 0)
+		return anim;
+	guard(mutex)(&fp->lock);
+	return mk1_start_mouth_anim(fp, anim) ?: count;
+}
+
+static ssize_t mouth_anims_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	int len = 0;
+
+	for (int i = 0; i < ANIM_COUNT; i++)
+		len += sysfs_emit_at(buf, len, "%s%s", i ? " " : "", mouth_anim_names[i]);
+	return len + sysfs_emit_at(buf, len, "\n");
+}
+
+static ssize_t mouth_anim_period_ms_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct mk1 *fp = mk1_from_dev(dev);
+
+	guard(mutex)(&fp->lock);
+	return sysfs_emit(buf, "%u\n", fp->mouth_period_ms);
+}
+
+/* The driver uses the longer of this and the time the link needs for one frame. */
+static ssize_t mouth_anim_period_ms_store(struct device *dev, struct device_attribute *attr,
+					  const char *buf, size_t count)
+{
+	struct mk1 *fp = mk1_from_dev(dev);
+	u32 ms;
+	int ret;
+
+	ret = kstrtou32(buf, 10, &ms);
+	if (ret)
+		return ret;
+	guard(mutex)(&fp->lock);
+	fp->mouth_period_ms = clamp(ms, MOUTH_PERIOD_MIN_MS, MOUTH_PERIOD_MAX_MS);
+	return count;
+}
+
+static ssize_t mouth_anim_rule_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct mk1 *fp = mk1_from_dev(dev);
+
+	guard(mutex)(&fp->lock);
+	return sysfs_emit(buf, "%u\n", fp->mouth_rule);
+}
+
+static ssize_t mouth_anim_rule_store(struct device *dev, struct device_attribute *attr,
+				     const char *buf, size_t count)
+{
+	struct mk1 *fp = mk1_from_dev(dev);
+	u8 rule;
+	int ret;
+
+	ret = kstrtou8(buf, 10, &rule);
+	if (ret)
+		return ret;
+	guard(mutex)(&fp->lock);
+	fp->mouth_rule = rule;
+	return count;
 }
 
 static ssize_t firmware_show(struct device *dev, struct device_attribute *attr, char *buf)
@@ -1079,6 +1677,7 @@ static ssize_t mouth_lips_store(struct device *dev, struct device_attribute *att
 	if (!(fp->fw->caps & CAP_LIPS))
 		return -EOPNOTSUPP;
 	fp->lips = w << 8 | h;
+	mk1_mouth_release(fp);
 	fp->mouth_text[0] = 0;
 	return mk1_sendf(fp, 0, "mouth.lips=%u,%u", w, h) ?: count;
 }
@@ -1128,6 +1727,11 @@ static DEVICE_ATTR_RO(firmware);
 static DEVICE_ATTR_RO(capabilities);
 static DEVICE_ATTR_RW(mouth_lips);
 static DEVICE_ATTR_RW(mouth_speed);
+static DEVICE_ATTR_RW(mouth_frame);
+static DEVICE_ATTR_RW(mouth_anim);
+static DEVICE_ATTR_RO(mouth_anims);
+static DEVICE_ATTR_RW(mouth_anim_period_ms);
+static DEVICE_ATTR_RW(mouth_anim_rule);
 
 static struct attribute *mk1_attrs[] = {
 	&dev_attr_pattern.attr,
@@ -1147,6 +1751,11 @@ static struct attribute *mk1_attrs[] = {
 	&dev_attr_capabilities.attr,
 	&dev_attr_mouth_lips.attr,
 	&dev_attr_mouth_speed.attr,
+	&dev_attr_mouth_frame.attr,
+	&dev_attr_mouth_anim.attr,
+	&dev_attr_mouth_anims.attr,
+	&dev_attr_mouth_anim_period_ms.attr,
+	&dev_attr_mouth_anim_rule.attr,
 	NULL
 };
 
@@ -1236,9 +1845,12 @@ static const struct serdev_device_ops mk1_serdev_ops = {
 /* Leave the face dark: eyes off, mouth clear. */
 static void mk1_blank(struct mk1 *fp)
 {
-	scoped_guard(mutex, &fp->lock)
+	scoped_guard(mutex, &fp->lock) {
 		fp->pattern = PAT_OFF;
+		fp->mouth_anim = ANIM_NONE;
+	}
 	cancel_delayed_work_sync(&fp->pattern_work);
+	cancel_delayed_work_sync(&fp->mouth_work);
 	cancel_delayed_work_sync(&fp->keepalive_work);
 	guard(mutex)(&fp->lock);
 	mk1_send(fp, "eyes.off", fp->fw->set_all_ms);
@@ -1368,6 +1980,35 @@ static void mk1_keepalive(struct work_struct *work)
 		schedule_delayed_work(&fp->keepalive_work, msecs_to_jiffies(KEEPALIVE_MS));
 }
 
+/*
+ * The mouth from probe until userspace takes over: "think", a named
+ * animation, or a random cellular automaton. The log line holds the seed, so
+ * boot_seed can show the same one again. Called with fp->lock held.
+ */
+static int mk1_boot_mouth(struct mk1 *fp)
+{
+	static const u8 rules[] = { 30, 45, 73, 90, 105, 110, 150, 182 };
+	static const int randoms[] = { ANIM_GAME_OF_LIFE, ANIM_ELEMENTARY_AUTOMATON, ANIM_LANGTONS_ANT };
+	u32 seed = boot_seed ?: get_random_u32() ?: 1;
+	int anim;
+
+	if (sysfs_streq(boot_mouth, "think"))
+		return mk1_send_mouth(fp, 2);
+	prandom_seed_state(&fp->rnd, seed);
+	if (sysfs_streq(boot_mouth, "random")) {
+		anim = randoms[mk1_rand(fp, ARRAY_SIZE(randoms))];
+		fp->mouth_rule = rules[mk1_rand(fp, ARRAY_SIZE(rules))];
+	} else {
+		anim = match_string(mouth_anim_names, ARRAY_SIZE(mouth_anim_names), boot_mouth);
+		if (anim < 0)
+			anim = ANIM_GAME_OF_LIFE;
+	}
+	memset(fp->mouth_fb, 0, MOUTH_W);
+	dev_info(&fp->serdev->dev, "boot mouth %s, rule %u, boot_seed=%u\n",
+		 mouth_anim_names[anim], fp->mouth_rule, seed);
+	return mk1_start_mouth_anim(fp, anim);
+}
+
 static int mk1_probe(struct serdev_device *serdev)
 {
 	struct device *dev = &serdev->dev;
@@ -1383,7 +2024,11 @@ static int mk1_probe(struct serdev_device *serdev)
 	spin_lock_init(&fp->rx_lock);
 	INIT_DELAYED_WORK(&fp->pattern_work, mk1_pattern_frame);
 	INIT_DELAYED_WORK(&fp->keepalive_work, mk1_keepalive);
+	INIT_DELAYED_WORK(&fp->mouth_work, mk1_mouth_frame);
+	fp->mouth_period_ms = MOUTH_PERIOD_DEFAULT_MS;
+	fp->mouth_rule = 90;
 	init_completion(&fp->version_done);
+	prandom_seed_state(&fp->rnd, get_random_u64());
 	init_completion(&fp->answer_done);
 	fp->fw = &fw_stock;
 	fp->color = boot_color & 0xffffff;
@@ -1420,7 +2065,7 @@ static int mk1_probe(struct serdev_device *serdev)
 	scoped_guard(mutex, &fp->lock) {
 		ret = mk1_detect(fp, speed);
 		if (!ret && boot_animation) {
-			ret = mk1_send_mouth(fp, 2);	/* think */
+			ret = mk1_boot_mouth(fp);
 			if (!ret)
 				ret = mk1_set_pattern(fp, PAT_BREATHE);
 		}

@@ -22,8 +22,8 @@
 
 | Unit | When | Face |
 | :--- | :--- | :--- |
-| `mark1-faceplate-boot.service` | before `sysinit.target` | eyes `breathe` blue, mouth `think` |
-| `mark1-faceplate-up.service` | after `multi-user.target` | eyes `solid` grey, mouth clear; only if the pattern is still `breathe` |
+| `mark1-faceplate-boot.service` | before `sysinit.target` | eyes `solid` grey, then `breathe` blue; the mouth keeps the boot animation of the driver |
+| `mark1-faceplate-up.service` | after `multi-user.target` | eyes `solid` grey, mouth reset (this stops the boot animation); only if the pattern is still `breathe` |
 | `mark1-faceplate-shutdown.service` | at shutdown and reboot | eyes `breathe` amber, mouth text "goodbye" |
 
 At power-off the driver turns the eyes off and clears the mouth.

@@ -12,7 +12,7 @@ grep -qx 'dtoverlay=miniuart-bt' "$CONFIG" || { echo "add dtoverlay=miniuart-bt 
 # DKMS rebuilds the module for each kernel that apt installs.
 dkms status mark1-faceplate/"$VER" | grep -q . && dkms remove mark1-faceplate/"$VER" --all
 install -d "/usr/src/mark1-faceplate-$VER"
-install -m 644 mark1-faceplate.c Kbuild dkms.conf "/usr/src/mark1-faceplate-$VER/"
+install -m 644 mark1-faceplate.c mouth-icons.h Kbuild dkms.conf "/usr/src/mark1-faceplate-$VER/"
 dkms install mark1-faceplate/"$VER"
 install -m 644 mark1-faceplate.dtbo /boot/firmware/overlays/mark1-faceplate.dtbo
 grep -qx 'dtoverlay=mark1-faceplate' "$CONFIG" || echo 'dtoverlay=mark1-faceplate' >> "$CONFIG"

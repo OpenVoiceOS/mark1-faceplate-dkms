@@ -1,4 +1,4 @@
 # Let group gpio write the Mark 1 faceplate attributes. They exist only after the driver binds.
 ACTION=="bind", SUBSYSTEM=="serial", DRIVER=="mark1-faceplate", \
-  RUN+="/bin/chgrp gpio %S%p/pattern %S%p/pattern_color %S%p/pattern_color2 %S%p/pattern_brightness %S%p/pattern_value %S%p/pattern_period_ms %S%p/eyes %S%p/pixel %S%p/mouth %S%p/mouth_text %S%p/mouth_icon %S%p/mouth_lips %S%p/mouth_speed", \
-  RUN+="/bin/chmod g+w %S%p/pattern %S%p/pattern_color %S%p/pattern_color2 %S%p/pattern_brightness %S%p/pattern_value %S%p/pattern_period_ms %S%p/eyes %S%p/pixel %S%p/mouth %S%p/mouth_text %S%p/mouth_icon %S%p/mouth_lips %S%p/mouth_speed"
+  RUN+="/bin/chgrp gpio %S%p/pattern %S%p/pattern_color %S%p/pattern_color2 %S%p/pattern_brightness %S%p/pattern_value %S%p/pattern_period_ms %S%p/eyes %S%p/pixel %S%p/mouth %S%p/mouth_text %S%p/mouth_icon %S%p/mouth_lips %S%p/mouth_speed %S%p/mouth_frame %S%p/mouth_anim %S%p/mouth_anim_period_ms %S%p/mouth_anim_rule", \
+  RUN+="/bin/chmod g+w %S%p/pattern %S%p/pattern_color %S%p/pattern_color2 %S%p/pattern_brightness %S%p/pattern_value %S%p/pattern_period_ms %S%p/eyes %S%p/pixel %S%p/mouth %S%p/mouth_text %S%p/mouth_icon %S%p/mouth_lips %S%p/mouth_speed %S%p/mouth_frame %S%p/mouth_anim %S%p/mouth_anim_period_ms %S%p/mouth_anim_rule"
