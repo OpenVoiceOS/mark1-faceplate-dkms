@@ -1,0 +1,16 @@
+anim,fast_fps,fast_distinct,fast_bad,fast_lag_max_ms,def_fps,def_eye_fps,def_bad,def_lag_max_ms
+hscroll,7.09,20,0,136,4.73,4.36,0,136
+vscroll,7.09,8,0,136,3.86,5.72,0,136
+leftright,7.09,17,0,136,4.73,4.36,0,136
+updown,7.09,6,0,136,3.86,5.72,0,136
+collision_box,7.09,20,0,136,4.73,4.36,0,136
+square_wave,7.09,8,0,136,4.73,4.36,0,136
+stray_dot,7.09,19,0,136,4.60,4.60,0,136
+falling_dots,7.59,20,0,136,4.60,4.48,0,136
+particle_box,7.09,20,0,136,4.60,4.48,0,136
+particle_shooter,7.09,20,0,136,4.73,4.36,0,136
+game_of_life,6.84,12,0,136,0.12,9.46,0,136
+langtons_ant,7.09,20,0,136,4.60,4.48,0,136
+langtons_oscillator,7.09,20,0,136,4.73,4.36,0,136
+langtons_trail,7.09,20,0,136,4.73,4.36,0,136
+elementary_automaton,7.09,20,0,136,3.36,6.72,0,136

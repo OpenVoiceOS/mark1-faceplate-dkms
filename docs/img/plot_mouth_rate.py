@@ -21,7 +21,7 @@ def draw(fig, theme, data):
             color=theme["series"][1], label="default period, eyes breathe")
     ax.set_yticks(list(y), names)
     ax.set_xlabel("mouth frames each second")
-    ax.legend(loc="lower right")
+    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.12), ncol=2, frameon=False)
 
 
 save(str(Path(__file__).parent / "mouth-rate"), draw, data, height=5.0)

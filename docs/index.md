@@ -9,7 +9,7 @@ see: install.md
 
 The mark1-faceplate driver gives Linux control of the Mycroft Mark 1 face: two eye rings, the 8x32 mouth and the top button.
 
-The stock firmware link carries one full mouth picture each 127 ms: 112 bytes at 9600 baud and 10 ms for the redraw. [animations.md](animations.md) has the measured rate of each animation.
+On the stock firmware the link carries about 7 full mouth pictures each second: 112 bytes at 9600 baud for each one. [animations.md](animations.md) has the measured rate of each animation.
 
 ## Quickstart
 
