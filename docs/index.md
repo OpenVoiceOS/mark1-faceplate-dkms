@@ -5,6 +5,7 @@
 | [install.md](install.md) | Install, remove and test the driver |
 | [patterns.md](patterns.md) | The sysfs attributes, eye patterns, mouth and input events |
 | [protocol.md](protocol.md) | The serial protocol of the firmware and the link budget |
+| [firmware.md](firmware.md) | The firmware families and what the driver uses from each |
 | [pins.md](pins.md) | The UART pins and the device tree overlay |
 | [audio.md](audio.md) | The WM8731 codec setup and the conflict with ovos-i2csound |
 

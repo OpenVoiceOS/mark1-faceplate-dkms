@@ -15,4 +15,4 @@ Install: see [docs/install.md](docs/install.md). All documents: [docs/index.md](
 
 ## Credit
 
-The serial protocol comes from the Mark 1 Arduino firmware, [MycroftAI/enclosure-mark1](https://github.com/MycroftAI/enclosure-mark1), "Copyright 2017, Mycroft AI, Inc.", "Licensed under the Apache License, Version 2.0". This repository has no firmware code. The driver is GPL-2.0.
+The serial protocol comes from the Mark 1 Arduino firmware, [MycroftAI/enclosure-mark1](https://github.com/MycroftAI/enclosure-mark1), "Copyright 2017, Mycroft AI, Inc.", "Licensed under the Apache License, Version 2.0". The driver also supports the thalovant firmware, [thalovant/thalovant-devices](https://github.com/thalovant/thalovant-devices) `firmware/mark1`, Apache-2.0, which is based on the same firmware. This repository has no firmware code. The driver is GPL-2.0.

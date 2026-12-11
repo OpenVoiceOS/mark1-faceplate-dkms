@@ -37,11 +37,20 @@ The firmware applies its own brightness on top (default 30 of 255, set with the 
 
 Firmware 1.4.2 has no `mouth.smile` command. The driver shows a 16x8 smile icon.
 
+With the thalovant firmware 1.6, two more attributes exist:
+
+| Attribute | Values |
+| :--- | :--- |
+| `mouth_lips` | `<width>,<height>`: 2 to 32 LEDs wide, 0 (closed) to 6 rows open |
+| `mouth_speed` | 40 to 400 ms for scrolling text to move one LED |
+
+The input device also sends `KEY_MICMUTE` when the knob is held for 3 s on the thalovant firmware.
+
 ## Input and events
 
 The input device "Mycroft Mark 1 faceplate" sends `BTN_0` (press and release) for a short click, and `REL_DIAL` +1 or -1 for each encoder step. A hold of 2 s opens the firmware menu.
 
-`event` (read only, pollable) holds the last line from the firmware that is not a command echo, for example `unit.shutdown` from the menu. `firmware_version` holds the version, for example `1.4.2`.
+`event` (read only, pollable) holds the last line from the firmware that is not a command echo, for example `unit.shutdown` from the menu. `firmware` holds the firmware family and version, for example `mycroft 1.4.2`. `capabilities` lists the features of that firmware, the line limit and the baud rate. See [firmware.md](firmware.md).
 
 ## Module parameters
 
@@ -49,3 +58,4 @@ The input device "Mycroft Mark 1 faceplate" sends `BTN_0` (press and release) fo
 | :--- | :--- | :--- |
 | `boot_animation` | 0 | at probe, eyes `breathe` and mouth `think` |
 | `boot_color` | 0x0040ff | the first `pattern_color` |
+| `watch_s` | 0 | thalovant 1.6: the face sleeps after this many seconds without a command; 0 never |
