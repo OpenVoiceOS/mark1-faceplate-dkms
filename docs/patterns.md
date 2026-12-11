@@ -52,6 +52,8 @@ The input device "Mycroft Mark 1 faceplate" sends `BTN_0` (press and release) fo
 
 `event` (read only, pollable) holds the last line from the firmware that is not a command echo, for example `unit.shutdown` from the menu. `firmware` holds the firmware family and version, for example `mycroft 1.4.2`. `capabilities` lists the features of that firmware, the line limit and the baud rate. See [firmware.md](firmware.md).
 
+`reset` (write only) pulses the Arduino RESET line for 100 ms, waits for the firmware banner and detects the firmware again. The driver checks the firmware: a `system.ping` every 10 s on the thalovant quiet line, or `system.version` after 30 s without a line from the stock firmware.
+
 ## Module parameters
 
 | Parameter | Default | Use |
@@ -60,4 +62,5 @@ The input device "Mycroft Mark 1 faceplate" sends `BTN_0` (press and release) fo
 | `boot_color` | 0x0040ff | the first `pattern_color` |
 | `boot_mouth` | random | with `boot_animation`: `random`, `think` or a name from `mouth_anims` |
 | `boot_seed` | 0 | the seed of the boot mouth; 0 picks one at random |
+| `reset_on_hang` | 1 | pulse the Arduino RESET (GPIO22) when the firmware does not answer at probe, or misses two keepalive checks |
 | `watch_s` | 0 | thalovant 1.6: the face sleeps after this many seconds without a command; 0 never |
