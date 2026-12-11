@@ -3,7 +3,7 @@ KDIR ?= /lib/modules/$(shell uname -r)/build
 
 all: modules mark1-faceplate.dtbo
 
-modules: mark1-faceplate.c mark1-audio.c mouth-icons.h mouth-anims.h Kbuild
+modules: mark1-faceplate.c mark1-audio.c mark1-dsp.h mark1-dsp-coeffs.h mouth-icons.h mouth-anims.h Kbuild
 	$(MAKE) -C $(KDIR) M=$(CURDIR) W=1 modules
 
 mark1-faceplate.dtbo: mark1-faceplate-overlay.dts

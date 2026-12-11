@@ -1,7 +1,7 @@
 # Audio
 <!-- agent-hint
 covers: the codec driver mark1-audio, its fixed register values, its two controls, and the conflict with ovos-i2csound
-source: driver/mark1-audio.c, driver/mark1-faceplate-overlay.dts, tools/check-audio.sh
+source: driver/mark1-audio.c, driver/mark1-dsp.h, tests/test_dsp.c, driver/mark1-faceplate-overlay.dts, tools/check-audio.sh
 generated: no
 verify: grep -q '"Master Playback Volume"' driver/mark1-audio.c && grep -q 'simple-audio-card,name = "snd_rpi_proto"' driver/mark1-faceplate-overlay.dts
 see: pins.md
@@ -15,6 +15,8 @@ The module `mark1-audio` drives the WM8731 codec of the Mark 1. The kernel sets 
 $ amixer scontrols
 Simple mixer control 'Master',0
 Simple mixer control 'Capture',0
+Simple mixer control 'Hum Filter',0
+Simple mixer control 'Voice Band',0
 ```
 
 ## Hardware
@@ -41,16 +43,37 @@ At probe the driver resets the codec and writes these values. They are the value
 | ALSA control | Range | Default |
 | :--- | :--- | :--- |
 | `Master Playback Volume` | 0..127, 1 dB steps; below 48 is mute | 107 |
-| `Capture Volume` | mic boost 0 or 20 dB | 0 dB |
+| `Capture Volume` | -12..+30 dB, 1 dB steps, digital | 0 dB |
 | `Capture Switch` | mic on or muted | on |
+| `Hum Filter Switch` | 4th-order high-pass at 200 Hz | on |
+| `Voice Band Switch` | 2nd-order band-pass, 150 Hz to 7 kHz | off |
 
-The driver has no other control. At shutdown it mutes the DAC and powers the codec down, so the speaker does not pop.
+The driver has no other control. The mic boost of the codec stays at 0 dB.
+
+## Capture processing
+
+The codec has no capture gain except a 20 dB mic boost. The driver applies the capture gain and the filters to the samples, in fixed point:
+
+- The I2S DMA writes the samples to the ALSA buffer. When ALSA asks for the stream position, the driver gets the position from the DMA component, then processes in place the frames that the DMA finished since the last request. ALSA reports a frame to readers only after this step, so `read` and `mmap` readers get processed samples only.
+- Each filter is a set of biquads with Q30 coefficients, a 64-bit accumulator and error feedback. Each channel has its own filter state. `prepare`, also after an overrun, resets the state. A filter that comes on starts from rest.
+- The gain comes after the filters. The output saturates at full scale.
+- The formats are S16_LE, S24_LE and S32_LE.
+
+`tools/gen_dsp.py` writes the coefficients to `driver/mark1-dsp-coeffs.h`. `tests/test_dsp.c` compares the response of the fixed-point code with a double-precision reference:
+
+| Filter | 50 Hz | 120 Hz | 300 Hz | 1 kHz | 4 kHz | 8 kHz |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Hum | -48.2 dB | -17.8 dB | -0.2 dB | 0 dB | 0 dB | 0 dB |
+| Voice band | -19.1 dB | -5.4 dB | -0.3 dB | 0 dB | -0.4 dB | -4.6 dB |
+| Both | -67.3 dB | -23.2 dB | -0.4 dB | 0 dB | -0.4 dB | -4.6 dB |
+
+The values are at 48 kHz. At each rate (8, 32, 48 and 96 kHz) the fixed-point response is within 0.1 dB of the reference. Build and run the test: `cc -O2 -o test_dsp tests/test_dsp.c -lm && ./test_dsp`. At shutdown it mutes the DAC and powers the codec down, so the speaker does not pop.
 
 ## Check
 
-Run `sh tools/check-audio.sh` as a normal user. Stop all programs that use the codec first, for example the HiveMind satellite. The script plays a tone, then records 3 s with the mic on and 3 s with the mic muted, and prints the RMS of each recording and of the 50 Hz band.
+`sh tools/check-filters.sh` records 3 s for each filter setting, with no playback. Run `sh tools/check-audio.sh` as a normal user. Stop all programs that use the codec first, for example the HiveMind satellite. The script plays a tone, then records 3 s with the mic on and 3 s with the mic muted, and prints the RMS of each recording and of the 50 Hz band.
 
-If the 50 Hz hum stays when the mic is muted, the hum comes in after the mic input: the codec ground or the supply. If the hum goes away, it comes in through the mic or its cable. No codec setting removes 50 Hz: the high-pass filter of the ADC is for DC only, and the sidetone and the line input are off.
+If the 50 Hz hum stays when the mic is muted, the hum comes in after the mic input: the codec ground or the supply. If the hum goes away, it comes in through the mic or its cable. No codec setting removes 50 Hz: the high-pass filter of the ADC is for DC only, and the sidetone and the line input are off. The `Hum Filter` of the driver removes most of it.
 
 ## Stock codec driver
 

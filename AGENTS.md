@@ -5,7 +5,8 @@ Linux drivers for the Mycroft Mark 1: the faceplate (Arduino on the Pi 3 PL011 U
 ## Map
 
 - `driver/mark1-faceplate.c`: the faceplate driver (MIT OR GPL-2.0-only).
-- `driver/mark1-audio.c`: the codec driver, with fixed routing and two controls (MIT OR GPL-2.0-only).
+- `driver/mark1-audio.c`: the codec driver, with fixed routing, a digital capture gain and capture filters (MIT OR GPL-2.0-only).
+- `driver/mark1-dsp.h`: the fixed-point filters; `driver/mark1-dsp-coeffs.h` is written by `tools/gen_dsp.py`. Test: `cc -O2 -o /tmp/t tests/test_dsp.c -lm && /tmp/t`.
 - `driver/mouth-icons.h`, `driver/mouth-anims.h`: ported from ovos-mark1-utils, Apache-2.0. Keep ported code in these files.
 - `driver/mark1-faceplate-overlay.dts`, `driver/99-mark1-faceplate.rules`, `driver/install.sh`, `driver/uninstall.sh`.
 - `tools/check-audio.sh`: plays a tone and prints the record RMS with the mic on and muted.

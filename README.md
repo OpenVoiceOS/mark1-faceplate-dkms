@@ -17,7 +17,7 @@ The driver gives:
 - Mouth control: firmware modes, text, icons, visemes, a 32x8 framebuffer and mouth animations.
 - An input device for the button (`BTN_0`) and the encoder (`REL_DIAL`).
 - A boot face at probe, boot stage faces and a goodbye face at shutdown.
-- The WM8731 codec as ALSA card 0, with only the controls `Master` and `Capture`.
+- The WM8731 codec as ALSA card 0, with the controls `Master`, `Capture`, `Hum Filter` and `Voice Band`.
 
 Install as root on the Mark 1: `sh mark1-root.sh install`, then reboot. See [docs/install.md](docs/install.md).
 

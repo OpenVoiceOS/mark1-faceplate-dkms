@@ -12,7 +12,7 @@ grep -qx 'dtoverlay=miniuart-bt' "$CONFIG" || { echo "add dtoverlay=miniuart-bt 
 sh ./uninstall.sh --keep-config
 # DKMS rebuilds the modules for each kernel that apt installs.
 install -d "/usr/src/mark1-faceplate-$VER"
-install -m 644 mark1-faceplate.c mark1-audio.c mouth-icons.h mouth-anims.h Kbuild dkms.conf "/usr/src/mark1-faceplate-$VER/"
+install -m 644 mark1-faceplate.c mark1-audio.c mark1-dsp.h mark1-dsp-coeffs.h mouth-icons.h mouth-anims.h Kbuild dkms.conf "/usr/src/mark1-faceplate-$VER/"
 dkms install mark1-faceplate/"$VER"
 install -m 644 mark1-faceplate.dtbo /boot/firmware/overlays/mark1-faceplate.dtbo
 # The overlay declares the codec card, so proto-codec must go.

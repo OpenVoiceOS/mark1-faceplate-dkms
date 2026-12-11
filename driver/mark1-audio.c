@@ -2,17 +2,29 @@
 /*
  * Mycroft Mark 1 WM8731 codec, as the Mark 1 wires it: a 12.288 MHz crystal,
  * the codec as I2S clock provider, the mic on MICIN and the speaker amplifier
- * on the line output. The routing is fixed at probe. Users get two controls:
- * "Master Playback Volume" and "Capture" (mic boost 0 or 20 dB, and mute).
+ * on the line output. The routing is fixed at probe. The controls are
+ * "Master Playback Volume", "Capture Volume" and "Capture Switch", and the
+ * capture filters "Hum Filter Switch" and "Voice Band Switch".
  * The I2C bus is write-only, so regmap keeps a cache of every register.
+ *
+ * The codec has no capture gain except a 20 dB mic boost, so the driver
+ * applies the capture gain and the filters to the samples. The I2S DMA writes
+ * the samples to the buffer. The component pointer callback asks the DMA
+ * component for its position, and processes in place the frames that the DMA
+ * finished since the last call, before ALSA reports them. Readers, mmap readers
+ * too, see a frame only after the driver reports it, so each one sees
+ * processed samples only.
  */
 #include <linux/bitfield.h>
 #include <linux/i2c.h>
 #include <linux/module.h>
+#include <linux/unaligned.h>
 #include <linux/regmap.h>
 #include <sound/pcm_params.h>
 #include <sound/soc.h>
 #include <sound/tlv.h>
+
+#include "mark1-dsp.h"
 
 #define WM_LINVOL	0x00
 #define WM_RINVOL	0x01
@@ -30,7 +42,6 @@
 #define LINVOL_0DB	0x17
 #define OUT_ZCEN	BIT(7)
 #define OUT_VOL		107		/* -20 dB, the value of ovos-i2csound */
-#define MICBOOST	BIT(0)
 #define MUTEMIC		BIT(1)
 #define INSEL_MIC	BIT(2)
 #define DACSEL		BIT(4)
@@ -76,13 +87,156 @@ static const struct reg_sequence mk1a_init[] = {
 };
 
 static const DECLARE_TLV_DB_SCALE(out_tlv, -12100, 100, 1);
-static const DECLARE_TLV_DB_SCALE(boost_tlv, 0, 2000, 0);
+static const DECLARE_TLV_DB_SCALE(gain_tlv, -1200, 100, 0);
+
+struct mk1a {
+	/* controls; the stream reads them with READ_ONCE */
+	unsigned int gain;		/* index in mk1_dsp_gain */
+	unsigned int filters;		/* MK1_HUM, MK1_VOICE */
+	/* capture state, under the stream lock */
+	const struct mk1_bq *coeffs;
+	unsigned int active;		/* the filter stages that ran in the last frame */
+	snd_pcm_uframes_t done;		/* buffer position up to which the frames are processed */
+	struct mk1_bq_state st[2][MK1_NBQ];
+};
+
+static int mk1a_gain_get(struct snd_kcontrol *kc, struct snd_ctl_elem_value *uc)
+{
+	struct mk1a *a = snd_soc_component_get_drvdata(snd_kcontrol_chip(kc));
+
+	uc->value.integer.value[0] = READ_ONCE(a->gain);
+	return 0;
+}
+
+static int mk1a_gain_put(struct snd_kcontrol *kc, struct snd_ctl_elem_value *uc)
+{
+	struct mk1a *a = snd_soc_component_get_drvdata(snd_kcontrol_chip(kc));
+	long v = uc->value.integer.value[0];
+
+	if (v < 0 || v >= ARRAY_SIZE(mk1_dsp_gain))
+		return -EINVAL;
+	if (v == READ_ONCE(a->gain))
+		return 0;
+	WRITE_ONCE(a->gain, v);
+	return 1;
+}
+
+/* private_value: the filter stages of the switch */
+static int mk1a_filter_get(struct snd_kcontrol *kc, struct snd_ctl_elem_value *uc)
+{
+	struct mk1a *a = snd_soc_component_get_drvdata(snd_kcontrol_chip(kc));
+
+	uc->value.integer.value[0] = !!(READ_ONCE(a->filters) & kc->private_value);
+	return 0;
+}
+
+static int mk1a_filter_put(struct snd_kcontrol *kc, struct snd_ctl_elem_value *uc)
+{
+	struct mk1a *a = snd_soc_component_get_drvdata(snd_kcontrol_chip(kc));
+	unsigned int old = READ_ONCE(a->filters);
+	unsigned int new = uc->value.integer.value[0] ? old | kc->private_value : old & ~kc->private_value;
+
+	if (uc->value.integer.value[0] > 1)
+		return -EINVAL;
+	WRITE_ONCE(a->filters, new);
+	return new != old;
+}
+
+#define MK1A_FILTER(xname, stages) { .iface = SNDRV_CTL_ELEM_IFACE_MIXER, .name = xname, \
+	.info = snd_ctl_boolean_mono_info, .get = mk1a_filter_get, .put = mk1a_filter_put, \
+	.private_value = stages }
 
 static const struct snd_kcontrol_new mk1a_controls[] = {
 	SOC_DOUBLE_R_TLV("Master Playback Volume", WM_LOUT1V, WM_ROUT1V, 0, 127, 0, out_tlv),
-	SOC_SINGLE_TLV("Capture Volume", WM_APANA, 0, 1, 0, boost_tlv),
+	SOC_SINGLE_EXT_TLV("Capture Volume", SND_SOC_NOPM, 0, ARRAY_SIZE(mk1_dsp_gain) - 1, 0,
+			   mk1a_gain_get, mk1a_gain_put, gain_tlv),
 	SOC_SINGLE("Capture Switch", WM_APANA, 1, 1, 1),
+	MK1A_FILTER("Hum Filter Switch", MK1_HUM),
+	MK1A_FILTER("Voice Band Switch", MK1_VOICE),
 };
+
+/* Process the frames from a->done to pos in place. Called under the stream lock. */
+static void mk1a_process(struct mk1a *a, struct snd_pcm_runtime *rt, snd_pcm_uframes_t pos)
+{
+	unsigned int filters = READ_ONCE(a->filters);
+	u32 gain = mk1_dsp_gain[READ_ONCE(a->gain)];
+	unsigned int ch, channels = rt->channels;
+
+	if (pos >= rt->buffer_size)
+		return;
+	/* a stage that comes on starts from rest */
+	for (ch = 0; ch < channels; ch++)
+		for (int i = 0; i < MK1_NBQ; i++)
+			if (filters & ~a->active & BIT(i))
+				a->st[ch][i] = (struct mk1_bq_state){};
+	a->active = filters;
+
+	for (; a->done != pos; a->done = (a->done + 1) % rt->buffer_size) {
+		if (!filters && gain == mk1_dsp_gain[MK1_GAIN_0DB])
+			continue;
+		for (ch = 0; ch < channels; ch++) {
+			void *p = rt->dma_area + frames_to_bytes(rt, a->done) +
+				  ch * snd_pcm_format_physical_width(rt->format) / 8;
+			s32 x, y;
+
+			switch (rt->format) {
+			case SNDRV_PCM_FORMAT_S16_LE:
+				x = (s16)get_unaligned_le16(p) * 256;
+				y = mk1_dsp_sample(a->coeffs, a->st[ch], filters, gain, x);
+				put_unaligned_le16(y >> 8, p);
+				break;
+			case SNDRV_PCM_FORMAT_S24_LE:
+				x = sign_extend32(get_unaligned_le32(p), 23);
+				y = mk1_dsp_sample(a->coeffs, a->st[ch], filters, gain, x);
+				put_unaligned_le32(y, p);
+				break;
+			default:	/* S32_LE */
+				x = (s32)get_unaligned_le32(p) >> 8;
+				y = mk1_dsp_sample(a->coeffs, a->st[ch], filters, gain, x);
+				put_unaligned_le32((u32)y << 8, p);
+				break;
+			}
+		}
+	}
+}
+
+/* The position of the DMA component; capture frames up to it are processed first. */
+static snd_pcm_uframes_t mk1a_pointer(struct snd_soc_component *component,
+				      struct snd_pcm_substream *substream)
+{
+	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
+	struct snd_soc_component *c;
+	snd_pcm_uframes_t pos = 0;
+	int i;
+
+	for_each_rtd_components(rtd, i, c) {
+		if (c != component && c->driver->pointer) {
+			pos = c->driver->pointer(c, substream);
+			break;
+		}
+	}
+	if (substream->stream == SNDRV_PCM_STREAM_CAPTURE)
+		mk1a_process(snd_soc_component_get_drvdata(component), substream->runtime, pos);
+	return pos;
+}
+
+static int mk1a_prepare(struct snd_soc_component *component, struct snd_pcm_substream *substream)
+{
+	struct mk1a *a = snd_soc_component_get_drvdata(component);
+	unsigned int r;
+
+	if (substream->stream != SNDRV_PCM_STREAM_CAPTURE)
+		return 0;
+	for (r = 0; r < ARRAY_SIZE(mk1_dsp_rates); r++)
+		if (mk1_dsp_rates[r] == substream->runtime->rate)
+			break;
+	if (r == ARRAY_SIZE(mk1_dsp_rates))
+		return -EINVAL;
+	a->coeffs = mk1_dsp_coeffs[r];
+	a->done = 0;
+	a->active = 0;
+	return 0;
+}
 
 static const struct snd_soc_dapm_widget mk1a_widgets[] = {
 	SND_SOC_DAPM_OUTPUT("LOUT"),
@@ -121,7 +275,6 @@ static int mk1a_hw_params(struct snd_pcm_substream *substream, struct snd_pcm_hw
 	srate = sr << 2;
 	switch (params_width(params)) {
 	case 16: iface = 0; break;
-	case 20: iface = 1; break;
 	case 24: iface = 2; break;
 	case 32: iface = 3; break;
 	default: return -EINVAL;
@@ -151,8 +304,7 @@ static const struct snd_soc_dai_ops mk1a_dai_ops = {
 };
 
 #define MK1A_RATES (SNDRV_PCM_RATE_8000 | SNDRV_PCM_RATE_32000 | SNDRV_PCM_RATE_48000 | SNDRV_PCM_RATE_96000)
-#define MK1A_FORMATS (SNDRV_PCM_FMTBIT_S16_LE | SNDRV_PCM_FMTBIT_S20_3LE | SNDRV_PCM_FMTBIT_S24_LE | \
-		      SNDRV_PCM_FMTBIT_S32_LE)
+#define MK1A_FORMATS (SNDRV_PCM_FMTBIT_S16_LE | SNDRV_PCM_FMTBIT_S24_LE | SNDRV_PCM_FMTBIT_S32_LE)
 
 static struct snd_soc_dai_driver mk1a_dai = {
 	.name = "mark1-hifi",
@@ -182,14 +334,22 @@ static const struct snd_soc_component_driver mk1a_component = {
 	.num_dapm_widgets = ARRAY_SIZE(mk1a_widgets),
 	.dapm_routes = mk1a_routes,
 	.num_dapm_routes = ARRAY_SIZE(mk1a_routes),
+	.pointer = mk1a_pointer,
+	.prepare = mk1a_prepare,
 	.endianness = 1,
 };
 
 static int mk1a_probe(struct i2c_client *i2c)
 {
 	struct regmap *map = devm_regmap_init_i2c(i2c, &mk1a_regmap);
+	struct mk1a *a = devm_kzalloc(&i2c->dev, sizeof(*a), GFP_KERNEL);
 	int ret;
 
+	if (!a)
+		return -ENOMEM;
+	a->gain = MK1_GAIN_0DB;
+	a->filters = MK1_HUM;
+	i2c_set_clientdata(i2c, a);
 	if (IS_ERR(map))
 		return dev_err_probe(&i2c->dev, PTR_ERR(map), "regmap\n");
 	ret = regmap_write(map, WM_RESET, 0);
