@@ -2,7 +2,7 @@
 
 [Index](index.md)
 
-The attributes are in `/sys/bus/serial/drivers/mark1-faceplate/serial0-0/`.
+The attributes are in `/sys/bus/serial/drivers/mark1-faceplate/serialN-0/`. N depends on the order in which the kernel finds the UARTs; on a Pi 3 with `miniuart-bt` it is `serial1-0`, and Bluetooth is `serial0-0`.
 
 ## Eyes
 
@@ -22,6 +22,8 @@ Patterns: `off solid pulse spin rainbow breathe heartbeat strobe comet bounce ch
 The driver renders one ring of 12 pixels and both eyes show it. It renders 10 frames each second. When all pixels have the same colour, the driver sends one `eyes.color` command. Then `pulse`, `breathe`, `heartbeat`, `strobe` and `solid` are smooth. In other frames it sends `eyes.set` for each changed pixel. The link carries approximately 30 `eyes.set` commands each second, so patterns that move pixels (`spin`, `comet`, `rainbow`) update slowly. See [protocol.md](protocol.md).
 
 The firmware applies its own brightness on top (default 30 of 255, set with the ILLUM menu).
+
+`pixel` (write only) sets one pixel: `echo "5 ff0000" > pixel`. The pattern becomes `off`, and the other pixels keep their colour. `mark1-faceplate pixeltest` shows all pixels white, red, green and blue, then each pixel alone.
 
 `eyes` (write only) starts a firmware animation: `blink`, `narrow`, `widen` with side `l`, `r` or `b`; `look`, `unlook` with side `l`, `r`, `u`, `d` or `c`. Example: `echo "look u" > eyes`. The pattern changes to `solid`.
 

@@ -771,6 +771,40 @@ static ssize_t eyes_store(struct device *dev, struct device_attribute *attr,
 	return ret ?: count;
 }
 
+/* "<index> <RRGGBB>": one pixel, 0..23. The pattern becomes "off" and the other pixels keep their colour. */
+static ssize_t pixel_store(struct device *dev, struct device_attribute *attr,
+			   const char *buf, size_t count)
+{
+	struct mk1 *fp = mk1_from_dev(dev);
+	char tmp[16];
+	char *s, *idx;
+	unsigned int i;
+	u32 rgb;
+	int ret;
+
+	if (count >= sizeof(tmp))
+		return -EINVAL;
+	memcpy(tmp, buf, count);
+	tmp[count] = 0;
+	s = strim(tmp);
+	idx = strsep(&s, " ");
+	if (!s || kstrtouint(idx, 10, &i) || i >= NUM_PIXELS)
+		return -EINVAL;
+	ret = mk1_parse_rgb(s, strlen(s), &rgb);
+	if (ret)
+		return ret;
+
+	guard(mutex)(&fp->lock);
+	fp->pattern = PAT_OFF;
+	cancel_delayed_work(&fp->pattern_work);
+	ret = mk1_take_eyes(fp);
+	if (!ret)
+		ret = mk1_sendf(fp, SET_ONE_MS, "eyes.set=%u,%u", i, rgb);
+	if (!ret)
+		fp->sent[i] = rgb;
+	return ret ?: count;
+}
+
 static ssize_t mouth_show(struct device *dev, struct device_attribute *attr, char *buf)
 {
 	struct mk1 *fp = mk1_from_dev(dev);
@@ -879,6 +913,7 @@ static DEVICE_ATTR_RW(pattern_brightness);
 static DEVICE_ATTR_RW(pattern_value);
 static DEVICE_ATTR_RW(pattern_period_ms);
 static DEVICE_ATTR_WO(eyes);
+static DEVICE_ATTR_WO(pixel);
 static DEVICE_ATTR_RW(mouth);
 static DEVICE_ATTR_RW(mouth_text);
 static DEVICE_ATTR_WO(mouth_icon);
@@ -894,6 +929,7 @@ static struct attribute *mk1_attrs[] = {
 	&dev_attr_pattern_value.attr,
 	&dev_attr_pattern_period_ms.attr,
 	&dev_attr_eyes.attr,
+	&dev_attr_pixel.attr,
 	&dev_attr_mouth.attr,
 	&dev_attr_mouth_text.attr,
 	&dev_attr_mouth_icon.attr,
@@ -1036,9 +1072,9 @@ static void mk1_remove(struct serdev_device *serdev)
 }
 
 /* At reboot and power-off the kernel calls no remove. The Arduino stays powered, so blank the face here. */
-static void mk1_shutdown(struct device *dev)
+static void mk1_shutdown(struct serdev_device *serdev)
 {
-	mk1_blank(mk1_from_dev(dev));
+	mk1_blank(serdev_device_get_drvdata(serdev));
 }
 
 static const struct of_device_id mk1_of_match[] = {
@@ -1050,11 +1086,11 @@ MODULE_DEVICE_TABLE(of, mk1_of_match);
 static struct serdev_device_driver mk1_driver = {
 	.probe = mk1_probe,
 	.remove = mk1_remove,
+	.shutdown = mk1_shutdown,
 	.driver = {
 		.name = "mark1-faceplate",
 		.of_match_table = mk1_of_match,
 		.dev_groups = mk1_groups,
-		.shutdown = mk1_shutdown,
 	},
 };
 module_serdev_device_driver(mk1_driver);

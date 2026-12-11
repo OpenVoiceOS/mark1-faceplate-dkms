@@ -3,6 +3,7 @@
 #        mark1-faceplate mouth reset|talk|think|listen|smile|faketalk
 #        mark1-faceplate text TEXT
 #        mark1-faceplate stage boot|up|shutdown
+#        mark1-faceplate pixeltest
 # Waits up to 10 s for the mark1-faceplate driver, then writes its attributes.
 set -eu
 for _ in $(seq 100); do
@@ -15,9 +16,30 @@ done
 case $1 in
 	mouth) echo "$2" > "${dir}mouth"; exit 0 ;;
 	text) echo "$2" > "${dir}mouth_text"; exit 0 ;;
+	pixeltest)
+		echo 255 > "${dir}pattern_brightness"
+		for c in ffffff ff0000 00ff00 0000ff; do
+			echo "all $c"
+			echo "$c" > "${dir}pattern_color"
+			echo solid > "${dir}pattern"
+			sleep 1
+		done
+		for i in $(seq 0 23); do
+			echo off > "${dir}pattern"
+			echo "$i ffffff" > "${dir}pixel"
+			echo "pixel $i"
+			sleep 0.7
+		done
+		echo 706569 > "${dir}pattern_color"
+		echo solid > "${dir}pattern"
+		exit 0 ;;
 	stage)
 		case $2 in
-			boot) echo think > "${dir}mouth"; set -- breathe 0040ff 3000 ;;
+			boot)
+				# clear what an earlier run left on the eyes, then breathe
+				echo 706569 > "${dir}pattern_color"
+				echo solid > "${dir}pattern"
+				echo think > "${dir}mouth"; set -- breathe 0040ff 3000 ;;
 			up)
 				# OVOS can take the face over before this stage; then leave it alone.
 				[ "$(cat "${dir}pattern")" = breathe ] || exit 0
