@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Linux drivers for the Mycroft Mark 1: the faceplate (Arduino on the Pi 3 PL011 UART) and the WM8731 sound card. The kernel does all of the hardware setup and draws every face. The only userspace is `systemd/mark1-stage@.service`, which writes the boot stage name to the `stage` attribute: add no other unit or script.
+Linux drivers for the Mycroft Mark 1: the faceplate (Arduino on the Pi 3 PL011 UART) and the WM8731 sound card. The kernel does all of the hardware setup and draws every face. The only userspace is `systemd/mark1-stage@.service` and `systemd/mark1-stage-ready.service`, which write the boot stage name to the `stage` attribute: add no other unit or script.
 
 ## Map
 
@@ -24,6 +24,7 @@ Linux drivers for the Mycroft Mark 1: the faceplate (Arduino on the Pi 3 PL011 U
 
 ## Rules
 
-- The attribute names and meanings are an API for ovos-PHAL-plugin-mk1. Do not change them without a change in the plugin.
+- The drivers and units depend on the OS only. Do not make a boot step wait for OVOS.
+- The attribute names and meanings are an API for ovos-PHAL-plugin-mk1, an optional user. Do not change them without a change in the plugin.
 - Every number in `docs/` comes from the code or from `docs/img/mouth-rate.csv`.
 - Lint the docs: `python3 ~/AgentWorkspaces/shared/skills/ste-writing/scripts/ste_lint.py --nav README.md docs/*.md` (SLOP 0).

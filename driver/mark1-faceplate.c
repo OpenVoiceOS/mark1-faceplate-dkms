@@ -1700,7 +1700,6 @@ static const struct {
 };
 
 #define STAGE_HOLD_MS		1500
-#define STAGE_READY_MS		60000	/* the idle face if nobody writes ready after multi-user */
 #define STAGE_READY		(ARRAY_SIZE(mk1_stages) - 1)
 
 /*
@@ -1734,12 +1733,8 @@ static void mk1_stage_frame(struct work_struct *work)
 	fp->value = mk1_stages[i].value;
 	fp->period_ms = 1500;
 	mk1_set_pattern(fp, PAT_PROGRESS);
-	if (fp->stage_req) {
+	if (fp->stage_req)
 		schedule_delayed_work(&fp->stage_work, msecs_to_jiffies(STAGE_HOLD_MS));
-	} else if (i == STAGE_READY - 1) {
-		fp->stage_req = BIT(STAGE_READY);
-		schedule_delayed_work(&fp->stage_work, msecs_to_jiffies(STAGE_READY_MS));
-	}
 }
 
 static ssize_t stage_store(struct device *dev, struct device_attribute *attr,
@@ -1757,8 +1752,7 @@ static ssize_t stage_store(struct device *dev, struct device_attribute *attr,
 	guard(mutex)(&fp->lock);
 	if ((int)i <= fp->stage_shown)
 		return count;
-	/* the only queued stage can be the ready fallback; a write runs it after the hold instead */
-	if (!delayed_work_pending(&fp->stage_work) || fp->stage_req == BIT(STAGE_READY)) {
+	if (!delayed_work_pending(&fp->stage_work)) {
 		unsigned long next = fp->stage_at + msecs_to_jiffies(STAGE_HOLD_MS);
 
 		mod_delayed_work(system_wq, &fp->stage_work,

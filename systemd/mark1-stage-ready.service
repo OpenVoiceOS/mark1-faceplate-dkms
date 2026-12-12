@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: MIT
+# Tells the faceplate driver that boot is complete; the driver shows the idle face.
+[Unit]
+Description=Mark 1 faceplate boot stage ready
+After=multi-user.target
+ConditionPathExists=/sys/bus/serial/devices/serial0-0/stage
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'echo ready > /sys/bus/serial/devices/serial0-0/stage'
+
+[Install]
+WantedBy=multi-user.target

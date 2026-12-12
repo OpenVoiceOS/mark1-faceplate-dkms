@@ -28,4 +28,7 @@ systemctl daemon-reload
 for t in sysinit local-fs basic network-online multi-user; do
 	systemctl add-wants "$t.target" "mark1-stage@$t.service"
 done
+install -m 644 ../systemd/mark1-stage-ready.service /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable mark1-stage-ready.service
 echo "installed; reboot to apply the overlay"
