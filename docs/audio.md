@@ -98,4 +98,4 @@ If the 50 Hz hum stays when the mic is muted, the hum comes in after the mic inp
 When the driver binds, the kernel does not make `/dev/ttyAMA0`. `ovos-i2csound` finds a Mark 1 through `/dev/ttyAMA0`, so its detection fails, and it does not set up the codec. Do not use `ovos-i2csound` on a Mark 1 with this package.
 
 ---
-[← Prev](pins.md) · [Home](index.md)
+[← Prev](pins.md) · [Home](index.md) · [Next →](mark1-utils.md)

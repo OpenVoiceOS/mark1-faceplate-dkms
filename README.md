@@ -29,6 +29,7 @@ Install as root on the Mark 1: `sh mark1-root.sh install`, then reboot. See [doc
 | [docs/faces.md](docs/faces.md) | Boot and shutdown faces |
 | [docs/audio.md](docs/audio.md) | The codec driver and its controls |
 | [docs/protocol.md](docs/protocol.md) | The firmware protocol and link budget |
+| [docs/mark1-utils.md](docs/mark1-utils.md) | Python scripts with ovos-mark1-utils and their limits |
 
 ## License
 
