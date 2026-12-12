@@ -3,7 +3,7 @@
 covers: the reading order of the documents and the main numbers of the driver
 source: driver/mark1-faceplate.c
 generated: no
-verify: for f in install patterns animations faces protocol firmware pins audio; do test -f docs/$f.md || exit 1; done
+verify: for f in install patterns animations faces protocol firmware pins audio mark1-utils; do test -f docs/$f.md || exit 1; done
 see: install.md
 -->
 
@@ -32,3 +32,4 @@ cat stats
 | [firmware.md](firmware.md) | The firmware families and what the driver uses from each |
 | [pins.md](pins.md) | The UART pins and the device tree overlay |
 | [audio.md](audio.md) | The WM8731 codec driver, its two controls and the conflict with ovos-i2csound |
+| [mark1-utils.md](mark1-utils.md) | Python scripts over the messagebus with ovos-mark1-utils, and how they compare with the sysfs attributes |
