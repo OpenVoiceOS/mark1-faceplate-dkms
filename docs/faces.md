@@ -29,5 +29,15 @@ The Arduino stays powered after the Pi stops. The shutdown hook makes sure that 
 
 The kernel log names the boot mouth and its seed, for example `boot mouth game_of_life, rule 182, boot_seed=3279426544`. Add `mark1_faceplate.boot_seed=3279426544` to `cmdline.txt` to show that animation again. [animations.md](animations.md) lists the boot mouth choices.
 
+## Integration
+
+The unit `mark1-stage-ready.service` depends only on the OS. A systemd drop-in `mark1-stage-ready.service.d/*.conf` can delay `ready`, for example until a voice assistant is up. Without a drop-in, the signal of the OS applies.
+
+```ini
+# /etc/systemd/system/mark1-stage-ready.service.d/wait.conf
+[Service]
+ExecStartPre=/usr/local/bin/wait-for-assistant
+```
+
 ---
 [← Prev](animations.md) · [Home](index.md) · [Next →](protocol.md)

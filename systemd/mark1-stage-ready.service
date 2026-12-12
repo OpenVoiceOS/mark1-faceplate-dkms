@@ -2,7 +2,7 @@
 # Tells the faceplate driver that boot is complete; the driver shows the idle face.
 [Unit]
 Description=Mark 1 faceplate boot stage ready
-After=multi-user.target
+After=multi-user.target mark1-stage@multi-user.service
 ConditionPathExists=/sys/bus/serial/devices/serial0-0/stage
 
 [Service]

@@ -6,6 +6,7 @@ set -eu
 [ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 1; }
 # Earlier versions installed systemd units, a helper, a mixer script, a udev rule and asound.conf.
 systemctl disable mark1-stage-ready.service 2>/dev/null || true
+rm -rf /etc/systemd/system/mark1-stage-ready.service.d
 rm -f /etc/systemd/system/mark1-stage-ready.service
 systemctl disable mark1-faceplate-boot.service mark1-faceplate-up.service mark1-faceplate-shutdown.service 2>/dev/null || true
 rm -f /etc/systemd/system/*.target.wants/mark1-faceplate-stage@*.service /etc/systemd/system/mark1-faceplate-stage@.service \
