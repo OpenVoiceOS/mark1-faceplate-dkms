@@ -7,7 +7,7 @@ verify: for f in $(grep -o 'docs/[a-z]*\.md' README.md); do test -f $f || exit 1
 see: docs/index.md
 -->
 
-Linux drivers for the hardware of the Mycroft Mark 1: a serdev driver for the faceplate and a codec driver for the sound card. The kernel does all of the hardware setup, The only userspace is two systemd units that tell the driver the boot stage.
+Linux drivers for the hardware of the Mycroft Mark 1: a serdev driver for the faceplate and a codec driver for the sound card. The kernel does all of the hardware setup. The only userspace is two systemd units that tell the driver the boot stage.
 
 The faceplate is an Arduino on the PL011 UART of the Raspberry Pi 3. It drives the eyes (two rings of 12 NeoPixels), the mouth (an 8x32 LED matrix), the top button and the encoder.
 

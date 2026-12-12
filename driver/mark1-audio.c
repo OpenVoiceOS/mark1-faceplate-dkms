@@ -101,7 +101,7 @@ static const DECLARE_TLV_DB_SCALE(gain_tlv, -4800, 100, 0);
 struct mk1a {
 	/* controls; the stream reads them with READ_ONCE */
 	unsigned int gain;		/* index in mk1_dsp_gain */
-	unsigned int filters;		/* MK1_HUM, MK1_VOICE */
+	atomic_t filters;		/* MK1_HUM, MK1_VOICE */
 	/* capture state, under the stream lock */
 	const struct mk1_bq *coeffs;
 	unsigned int active;		/* the filter stages that ran in the last frame */
@@ -144,20 +144,22 @@ static int mk1a_filter_get(struct snd_kcontrol *kc, struct snd_ctl_elem_value *u
 {
 	struct mk1a *a = snd_soc_component_get_drvdata(snd_kcontrol_chip(kc));
 
-	uc->value.integer.value[0] = !!(READ_ONCE(a->filters) & kc->private_value);
+	uc->value.integer.value[0] = !!(atomic_read(&a->filters) & kc->private_value);
 	return 0;
 }
 
 static int mk1a_filter_put(struct snd_kcontrol *kc, struct snd_ctl_elem_value *uc)
 {
 	struct mk1a *a = snd_soc_component_get_drvdata(snd_kcontrol_chip(kc));
-	unsigned int old = READ_ONCE(a->filters);
-	unsigned int new = uc->value.integer.value[0] ? old | kc->private_value : old & ~kc->private_value;
+	unsigned int old;
 
 	if (uc->value.integer.value[0] > 1)
 		return -EINVAL;
-	WRITE_ONCE(a->filters, new);
-	return new != old;
+	if (uc->value.integer.value[0])
+		old = atomic_fetch_or(kc->private_value, &a->filters);
+	else
+		old = atomic_fetch_andnot(kc->private_value, &a->filters);
+	return (old & kc->private_value) != (uc->value.integer.value[0] ? kc->private_value : 0);
 }
 
 #define MK1A_FILTER(xname, stages) { .iface = SNDRV_CTL_ELEM_IFACE_MIXER, .name = xname, \
@@ -183,7 +185,7 @@ static const struct snd_kcontrol_new mk1a_controls[] = {
 /* Process the frames from a->done to pos in place. Called under the stream lock. */
 static void mk1a_process(struct mk1a *a, struct snd_pcm_runtime *rt, snd_pcm_uframes_t pos)
 {
-	unsigned int filters = READ_ONCE(a->filters);
+	unsigned int filters = atomic_read(&a->filters);
 	u32 gain = mk1_dsp_gain[READ_ONCE(a->gain)];
 	unsigned int ch, channels = rt->channels;
 
@@ -373,7 +375,7 @@ static int mk1a_probe(struct i2c_client *i2c)
 	if (!a)
 		return -ENOMEM;
 	a->gain = MK1_GAIN_0DB;
-	a->filters = MK1_HUM;
+	atomic_set(&a->filters, MK1_HUM);
 	i2c_set_clientdata(i2c, a);
 	if (IS_ERR(map))
 		return dev_err_probe(&i2c->dev, PTR_ERR(map), "regmap\n");

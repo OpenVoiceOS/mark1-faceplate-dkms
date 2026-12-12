@@ -48,6 +48,8 @@ At probe the driver resets the codec and writes these values. They are the value
 | DAC de-emphasis | on, for the nearest of 32, 44.1 and 48 kHz |
 | Sample rates | 8, 32, 48 and 96 kHz; the ALSA `plug` device converts other rates |
 
+At shutdown the driver mutes the DAC and powers the codec down, so the speaker does not pop.
+
 ## Controls
 
 | ALSA control | Range | Default |
@@ -79,7 +81,7 @@ The codec has no capture gain except a 20 dB mic boost. The driver applies the c
 | Voice band | -19.1 dB | -5.4 dB | -0.3 dB | 0 dB | -0.4 dB | -4.6 dB |
 | Both | -67.3 dB | -23.2 dB | -0.4 dB | 0 dB | -0.4 dB | -4.6 dB |
 
-The values are at 48 kHz. At each rate (8, 32, 48 and 96 kHz) the fixed-point response is within 0.1 dB of the reference. Build and run the test: `cc -O2 -o test_dsp tests/test_dsp.c -lm && ./test_dsp`. At shutdown it mutes the DAC and powers the codec down, so the speaker does not pop.
+The values are at 48 kHz. At each rate (8, 32, 48 and 96 kHz) the fixed-point response is within 0.1 dB of the reference. Build and run the test: `cc -O2 -o test_dsp tests/test_dsp.c -lm && ./test_dsp`.
 
 ## Check
 

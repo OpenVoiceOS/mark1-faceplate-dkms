@@ -36,6 +36,7 @@ mycroft 1.4.2
 - The DKMS modules `mark1-faceplate` and `mark1-audio`. DKMS builds them again for each kernel that apt installs.
 - The overlay `mark1-faceplate.dtbo` and the `config.txt` lines of [pins.md](pins.md).
 - The unit `mark1-stage@.service` and its target wants, for the boot stages of [faces.md](faces.md).
+- The unit `mark1-stage-ready.service`. `install.sh` enables it. It tells the driver that the boot is complete.
 - The udev rule `99-mark1-faceplate.rules`. It gives group `gpio` write access to the attributes. The kernel cannot give a sysfs file to a group, so this rule stays in userspace.
 
 `install.sh` first removes the files of earlier versions: the face units `mark1-faceplate-*.service`, the helper `mark1-faceplate`, the mixer script `mark1-audio`, its udev rule, `/etc/asound.conf` and `/etc/modprobe.d/mark1-faceplate.conf`.
@@ -50,7 +51,7 @@ mycroft 1.4.2
 | :--- | :--- |
 | `deps` | installs `dkms`, `device-tree-compiler`, `alsa-utils` and the kernel headers |
 | `install` | builds the overlay, then runs `driver/install.sh` |
-| `reload` | runs `install.sh`, then unloads and loads the module, so the new build runs without a reboot |
+| `reload` | runs `install.sh`, then unloads and loads the module, so the new `mark1_faceplate` build runs without a reboot. The module `mark1-audio` does not reload: a new build of it needs a reboot |
 | `journal` | keeps the journal on disk, so that `journalctl -b -1` shows the last shutdown |
 | `load`, `unload` | applies the overlay at runtime and loads the module from `driver/`, without install |
 | `uninstall` | runs `driver/uninstall.sh` |

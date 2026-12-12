@@ -2131,6 +2131,16 @@ static int mk1_boot_mouth(struct mk1 *fp)
 	return mk1_start_mouth_anim(fp, anim);
 }
 
+static void mk1_cancel_works(void *data)
+{
+	struct mk1 *fp = data;
+
+	cancel_delayed_work_sync(&fp->stage_work);
+	cancel_delayed_work_sync(&fp->pattern_work);
+	cancel_delayed_work_sync(&fp->mouth_work);
+	cancel_delayed_work_sync(&fp->keepalive_work);
+}
+
 static int mk1_probe(struct serdev_device *serdev)
 {
 	struct device *dev = &serdev->dev;
@@ -2181,6 +2191,10 @@ static int mk1_probe(struct serdev_device *serdev)
 	ret = devm_serdev_device_open(dev, serdev);
 	if (ret)
 		return dev_err_probe(dev, ret, "cannot open the UART\n");
+	/* devm runs it before the UART closes and before fp is freed */
+	ret = devm_add_action_or_reset(dev, mk1_cancel_works, fp);
+	if (ret)
+		return ret;
 	fp->baud = serdev_device_set_baudrate(serdev, speed);
 	if (fp->baud != speed)
 		return dev_err_probe(dev, -EINVAL, "UART runs at %u baud, need %u\n", fp->baud, speed);
