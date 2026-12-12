@@ -1,0 +1,2 @@
+# SPDX-License-Identifier: MIT
+obj-m += mark1-faceplate.o mark1-audio.o

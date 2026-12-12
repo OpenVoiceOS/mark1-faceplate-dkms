@@ -1,0 +1,15 @@
+mark1-faceplate-dkms
+
+The kernel driver (driver/mark1-faceplate.c, driver/mark1-faceplate-overlay.dts)
+is dual licensed: MIT OR GPL-2.0-only. The scripts, systemd units, udev rules
+and documents are MIT. The license texts are in LICENSES/.
+
+driver/mouth-icons.h and driver/mouth-anims.h are ported from
+OpenVoiceOS/ovos-mark1-utils (ovos_mark1/faceplate), licensed under the
+Apache License, Version 2.0 (LICENSES/Apache-2.0.txt).
+https://github.com/OpenVoiceOS/ovos-mark1-utils
+
+The serial protocol comes from the Mark 1 Arduino firmware,
+MycroftAI/enclosure-mark1, Copyright 2017, Mycroft AI, Inc., Apache-2.0,
+and thalovant/thalovant-devices firmware/mark1, Apache-2.0. This repository
+contains no firmware code.
