@@ -91,6 +91,8 @@ With the thalovant firmware 1.6, two more attributes exist:
 | Attribute | Access | Values |
 | :--- | :--- | :--- |
 | `event` | read, pollable | the last line from the firmware that is not a command echo, for example `unit.shutdown` |
+| `asleep` | read | `1` after the firmware sent `face.asleep` (see `watch_s`), `0` again after the next command that the firmware knows |
+| `frame` | read | the 24 pixels that the driver last sent to the eyes, as `RRGGBB` values separated by spaces, one line. The two rings of 12 show the same colours unless `pixel` set them apart. When the firmware animates the eyes (`pulse`, `flash`, `fade`, `eyes` commands, `raw` eyes lines, the sleep pulse), a second line `firmware <what>` follows and the colours are the last that the driver knew |
 | `firmware` | read | the firmware family and version, for example `mycroft 1.4.2` |
 | `capabilities` | read | the features of the firmware, the line limit and the baud rate; see [firmware.md](firmware.md) |
 | `stats` | read, write | link counters; a write sets them to 0 |
@@ -109,7 +111,42 @@ With the thalovant firmware 1.6, two more attributes exist:
 | `eye_frames` | eye frames that sent at least one command |
 | `mouth_frames` | mouth pictures sent |
 
-The input device "Mycroft Mark 1 faceplate" sends `BTN_0` (press and release) for a short click, and `REL_DIAL` +1 or -1 for each encoder step. On the thalovant firmware it also sends `KEY_MICMUTE` when you hold the knob for 3 s. On the stock firmware a hold of 2 s opens the firmware menu.
+## Input events and uevents
+
+The input device "Mycroft Mark 1 faceplate" sends a key press and a key release for each firmware event in this table. A knob turn is one `KEY_VOLUMEUP` or `KEY_VOLUMEDOWN` tap for each encoder step. On the stock firmware a hold of 2 s opens the firmware menu.
+
+| Firmware line | Key | Source |
+| :--- | :--- | :--- |
+| `mycroft.stop` | `KEY_VOICECOMMAND` | knob click, sent after the release |
+| `volume.up` | `KEY_VOLUMEUP` | knob turn clockwise |
+| `volume.down` | `KEY_VOLUMEDOWN` | knob turn counter-clockwise |
+| `mic.mute.toggle` | `KEY_MICMUTE` | thalovant firmware: knob hold for 3 s |
+| `unit.shutdown` | `KEY_POWER` | menu item; systemd-logind powers off by default (`HandlePowerKey=`) |
+| `unit.reboot` | `KEY_RESTART` | menu item; systemd-logind reboots by default (`HandleRebootKey=`) |
+| `unit.setwifi` | `KEY_WPS_BUTTON` | menu item |
+| `unit.enable-ssh`, `unit.disable-ssh`, `unit.factory-reset`, `mycroft.mark1.demo`, `face.asleep` | none | uevent only |
+
+For each line from the firmware that is not a command echo, the driver also sends a `change` uevent for the serial device with the property `MARK1_EVENT=<line>`. Watch the events with `udevadm monitor --udev --property`. The attribute `event` holds the last line.
+
+A udev rule can act on an event. This rule starts `ssh.service` on `unit.enable-ssh` and stops it on `unit.disable-ssh`:
+
+```
+# /etc/udev/rules.d/98-mark1-events.rules
+SUBSYSTEM=="serial", DRIVER=="mark1-faceplate", ENV{MARK1_EVENT}=="unit.enable-ssh", TAG+="systemd", ENV{SYSTEMD_WANTS}="mark1-ssh-on.service"
+SUBSYSTEM=="serial", DRIVER=="mark1-faceplate", ENV{MARK1_EVENT}=="unit.disable-ssh", TAG+="systemd", ENV{SYSTEMD_WANTS}="mark1-ssh-off.service"
+```
+
+```
+# /etc/systemd/system/mark1-ssh-on.service
+[Unit]
+Description=Start SSH after the Mark 1 menu item
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemctl start ssh.service
+```
+
+`mark1-ssh-off.service` is the same unit with `systemctl stop ssh.service`. Run `udevadm control --reload` after you add the rule.
 
 The driver checks that the firmware answers. On the thalovant quiet line it sends `system.ping` every 10 s. On the stock line it sends `system.version` after 30 s without a line from the firmware. After two missed checks it resets the firmware (`reset_on_hang`) and detects it again.
 
