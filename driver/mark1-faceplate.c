@@ -27,6 +27,7 @@
 #include <linux/delay.h>
 #include <linux/gpio/consumer.h>
 #include <linux/input.h>
+#include <linux/kobject.h>
 #include <linux/ktime.h>
 #include <linux/math64.h>
 #include <linux/minmax.h>
@@ -59,6 +60,7 @@
 #define FADE_MAX_MS	2000
 #define ICON_SPLIT	31	/* the split point of mycroft-core mouth.py */
 #define LINE_MAX	96
+#define UEVENT_QUEUE	8
 #define ECHO_QUEUE	8	/* commands that wait for their echo; the pacing keeps 2 or fewer */
 
 #define PATTERN_FRAME_MS	100
@@ -279,6 +281,14 @@ struct mk1 {
 	u32 ring[RING];			/* the rendered frame */
 	u32 sent[NUM_PIXELS];		/* what the eyes show */
 	bool sent_valid;
+	char fw_eyes[48];		/* the last command of the firmware animation while sent_valid is false */
+	char eyes_last[24];		/* the last accepted write to eyes */
+	char mouth_icon_last[CMD_MAX];
+	int viseme_last;
+	char raw_last[CMD_MAX];
+	bool mic_muted;			/* flipped by each mic.mute.toggle since probe */
+	bool asleep;			/* the firmware said face.asleep and no command has woken it */
+	bool eyes_asleep;		/* the eyes show the dim sleep pulse */
 	unsigned int next_pixel;	/* round-robin start of the eyes.set scan */
 	int mouth;
 	char mouth_text[TEXT_MAX + 1];
@@ -302,6 +312,9 @@ struct mk1 {
 	char line[LINE_MAX];
 	size_t line_len;
 	char event[LINE_MAX];
+	char uev[UEVENT_QUEUE][LINE_MAX];	/* lines that wait for a uevent */
+	unsigned int uev_head, uev_len;
+	struct work_struct uevent_work;
 	char version[LINE_MAX];
 	char pending[ECHO_QUEUE][CMD_MAX];
 	ktime_t pending_at[ECHO_QUEUE];
@@ -385,6 +398,10 @@ static int mk1_send(struct mk1 *fp, const char *cmd, unsigned int busy_ms)
 		return -EINVAL;
 	memcpy(buf, cmd, len);
 	buf[len++] = '\n';
+	/* the firmware wakes on any command it knows */
+	WRITE_ONCE(fp->asleep, false);
+	if (str_has_prefix(cmd, "eyes."))
+		WRITE_ONCE(fp->eyes_asleep, false);
 	if (wait_us > 0)
 		fsleep(wait_us);
 	scoped_guard(spinlock_irqsave, &fp->rx_lock)
@@ -716,6 +733,7 @@ static int mk1_flush_frame(struct mk1 *fp)
 		for (int i = 0; i < NUM_PIXELS; i++)
 			fp->sent[i] = fp->ring[0];
 		fp->sent_valid = true;
+		fp->fw_eyes[0] = 0;
 		return 0;
 	}
 
@@ -735,8 +753,10 @@ static int mk1_flush_frame(struct mk1 *fp)
 		fp->sent[i] = rgb;
 		sent = true;
 	}
-	if (n == NUM_PIXELS)
+	if (n == NUM_PIXELS) {
 		fp->sent_valid = true;
+		fp->fw_eyes[0] = 0;
+	}
 	if (sent)
 		fp->stats.eye_frames++;
 	return 0;
@@ -761,6 +781,7 @@ static int mk1_native(struct mk1 *fp)
 {
 	u32 caps = fp->fw->caps;
 	u32 rgb = mk1_scale(fp->color, 255, fp->brightness);
+	char anim[sizeof(((struct mk1 *)0)->fw_eyes)];
 	u32 fade;
 	int ret;
 
@@ -770,11 +791,13 @@ static int mk1_native(struct mk1 *fp)
 		if (!(caps & CAP_PULSE))
 			return 0;
 		ret = mk1_sendf(fp, 0, "eyes.pulse=%u,%u", rgb, fp->period_ms);
+		snprintf(anim, sizeof(anim), "pulse 0x%06X %u", rgb, fp->period_ms);
 		break;
 	case PAT_STROBE:
 		if (!(caps & CAP_FLASH))
 			return 0;
 		ret = mk1_sendf(fp, 0, "eyes.flash=%u,%u", rgb, fp->period_ms / 2);
+		snprintf(anim, sizeof(anim), "flash 0x%06X %u", rgb, fp->period_ms / 2);
 		break;
 	case PAT_SOLID:
 		if (!(caps & CAP_FADE))
@@ -789,13 +812,20 @@ static int mk1_native(struct mk1 *fp)
 		}
 		if (!ret)
 			ret = mk1_sendf(fp, fp->fw->set_all_ms, "eyes.color=%u", rgb);
+		snprintf(anim, sizeof(anim), "fade %u", fp->fade_ms);
 		break;
 	default:
 		return 0;
 	}
 	/* the next rendered pattern starts with eyes.off */
 	fp->sent_valid = false;
-	return ret ?: 1;
+	if (ret)
+		return ret;
+	if (fp->pattern == PAT_SOLID)
+		for (int i = 0; i < NUM_PIXELS; i++)
+			fp->sent[i] = rgb;
+	strscpy(fp->fw_eyes, anim);
+	return 1;
 }
 
 /* Called with fp->lock held. A running work instance rechecks the pattern under the lock. */
@@ -842,6 +872,7 @@ static int mk1_take_eyes(struct mk1 *fp)
 		return 0;
 	memset(fp->sent, 0, sizeof(fp->sent));
 	fp->sent_valid = true;
+	fp->fw_eyes[0] = 0;
 	fp->eyes_open = false;
 	return mk1_send(fp, "eyes.off", fp->fw->set_all_ms);
 }
@@ -1204,7 +1235,7 @@ static ssize_t eyes_store(struct device *dev, struct device_attribute *attr,
 {
 	static const char * const anims[] = { "blink", "narrow", "widen", "look", "unlook" };
 	struct mk1 *fp = mk1_from_dev(dev);
-	char tmp[24], cmd[32];
+	char tmp[24], in[24], cmd[32];
 	char *s, *name;
 	bool open_end;
 	u32 n = 0;
@@ -1215,6 +1246,7 @@ static ssize_t eyes_store(struct device *dev, struct device_attribute *attr,
 	memcpy(tmp, buf, count);
 	tmp[count] = 0;
 	s = strim(tmp);
+	strscpy(in, s);
 	name = strsep(&s, " ");
 	open_end = match_string(anims, ARRAY_SIZE(anims), name) >= 0;
 	if (open_end) {
@@ -1249,9 +1281,14 @@ static ssize_t eyes_store(struct device *dev, struct device_attribute *attr,
 	if (!ret)
 		ret = mk1_send(fp, cmd, fp->fw->set_all_ms);
 	/* The firmware redraws the eyes on its own. */
+	if (!ret)
+		strscpy(fp->eyes_last, in);
 	fp->sent_valid = false;
+	if (ret)
+		return ret;
+	strscpy(fp->fw_eyes, fp->eyes_last);
 	fp->eyes_open = open_end;
-	return ret ?: count;
+	return count;
 }
 
 /* "<index> <RRGGBB>": one pixel, 0..23. The pattern becomes "off" and the other pixels keep their colour. */
@@ -1343,7 +1380,7 @@ static ssize_t mouth_text_store(struct device *dev, struct device_attribute *att
 }
 
 /*
- * An icon name from the table, or a firmware icon string of any length. The
+ * An icon name from the table, or a firmware icon string of at most CMD_MAX - 1 characters. The
  * driver draws the icon into mouth_fb and sends the whole mouth.
  */
 static ssize_t mouth_icon_store(struct device *dev, struct device_attribute *attr,
@@ -1357,6 +1394,8 @@ static ssize_t mouth_icon_store(struct device *dev, struct device_attribute *att
 
 	if (len && buf[len - 1] == '\n')
 		len--;
+	if (len >= sizeof(fp->mouth_icon_last))
+		return -EINVAL;
 	icon = mk1_find_icon(buf, len);
 	guard(mutex)(&fp->lock);
 	if (icon) {
@@ -1370,7 +1409,10 @@ static ssize_t mouth_icon_store(struct device *dev, struct device_attribute *att
 	mk1_mouth_release(fp);
 	fp->mouth_text[0] = 0;
 	memcpy(fp->mouth_fb, fb, MOUTH_W);
-	return mk1_mouth_flush(fp) ?: count;
+	ret = mk1_mouth_flush(fp);
+	if (!ret)
+		strscpy(fp->mouth_icon_last, buf, len + 1);
+	return ret ?: count;
 }
 
 static ssize_t event_show(struct device *dev, struct device_attribute *attr, char *buf)
@@ -1379,6 +1421,38 @@ static ssize_t event_show(struct device *dev, struct device_attribute *attr, cha
 
 	guard(spinlock_irqsave)(&fp->rx_lock);
 	return sysfs_emit(buf, "%s\n", fp->event);
+}
+
+static ssize_t asleep_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct mk1 *fp = mk1_from_dev(dev);
+
+	return sysfs_emit(buf, "%d\n", READ_ONCE(fp->asleep));
+}
+
+/* Called with fp->lock held. */
+static int mk1_emit_pixels(struct mk1 *fp, char *buf)
+{
+	int len = 0;
+
+	for (int i = 0; i < NUM_PIXELS; i++)
+		len += sysfs_emit_at(buf, len, "%s%06X", i ? " " : "", fp->sent[i]);
+	return len + sysfs_emit_at(buf, len, "\n");
+}
+
+/* One RRGGBB per pixel. A second line names the firmware animation when the colours are not known. */
+static ssize_t frame_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct mk1 *fp = mk1_from_dev(dev);
+	int len;
+
+	guard(mutex)(&fp->lock);
+	len = mk1_emit_pixels(fp, buf);
+	if (READ_ONCE(fp->eyes_asleep))
+		len += sysfs_emit_at(buf, len, "firmware asleep\n");
+	else if (fp->fw_eyes[0])
+		len += sysfs_emit_at(buf, len, "firmware %s\n", fp->fw_eyes);
+	return len;
 }
 
 static ssize_t mouth_frame_show(struct device *dev, struct device_attribute *attr, char *buf)
@@ -1523,7 +1597,10 @@ static ssize_t mouth_viseme_store(struct device *dev, struct device_attribute *a
 			return ret;
 		fp->mouth_static = false;
 	}
-	return mk1_sendf(fp, 0, "mouth.viseme=%u", v) ?: count;
+	ret = mk1_sendf(fp, 0, "mouth.viseme=%u", v);
+	if (!ret)
+		fp->viseme_last = v;
+	return ret ?: count;
 }
 
 static ssize_t stats_show(struct device *dev, struct device_attribute *attr, char *buf)
@@ -1562,6 +1639,7 @@ static ssize_t raw_store(struct device *dev, struct device_attribute *attr,
 	struct mk1 *fp = mk1_from_dev(dev);
 	char cmd[CMD_MAX];
 	size_t len = count;
+	int ret;
 
 	if (len && buf[len - 1] == '\n')
 		len--;
@@ -1580,13 +1658,20 @@ static ssize_t raw_store(struct device *dev, struct device_attribute *attr,
 		fp->pattern = PAT_OFF;
 		cancel_delayed_work(&fp->pattern_work);
 		fp->sent_valid = false;
-		fp->eyes_open = false;
 	} else if (str_has_prefix(cmd, "mouth.")) {
 		mk1_mouth_release(fp);
 		fp->mouth_text[0] = 0;
 		fp->mouth_static = true;
 	}
-	return mk1_send(fp, cmd, fp->fw->set_all_ms) ?: count;
+	ret = mk1_send(fp, cmd, fp->fw->set_all_ms);
+	if (!ret) {
+		strscpy(fp->raw_last, cmd);
+		if (str_has_prefix(cmd, "eyes.")) {
+			strscpy(fp->fw_eyes, cmd + strlen("eyes."));
+			fp->eyes_open = false;
+		}
+	}
+	return ret ?: count;
 }
 
 static int mk1_detect(struct mk1 *fp, unsigned int stock_baud);
@@ -1762,6 +1847,61 @@ static ssize_t stage_store(struct device *dev, struct device_attribute *attr,
 	return count;
 }
 
+static ssize_t eyes_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct mk1 *fp = mk1_from_dev(dev);
+
+	guard(mutex)(&fp->lock);
+	return sysfs_emit(buf, "%s\n", fp->eyes_last);
+}
+
+static ssize_t pixel_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct mk1 *fp = mk1_from_dev(dev);
+
+	guard(mutex)(&fp->lock);
+	return mk1_emit_pixels(fp, buf);
+}
+
+static ssize_t mouth_icon_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct mk1 *fp = mk1_from_dev(dev);
+
+	guard(mutex)(&fp->lock);
+	return sysfs_emit(buf, "%s\n", fp->mouth_icon_last);
+}
+
+static ssize_t mouth_viseme_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct mk1 *fp = mk1_from_dev(dev);
+
+	guard(mutex)(&fp->lock);
+	return sysfs_emit(buf, "%d\n", fp->viseme_last);
+}
+
+static ssize_t raw_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct mk1 *fp = mk1_from_dev(dev);
+
+	guard(mutex)(&fp->lock);
+	return sysfs_emit(buf, "%s\n", fp->raw_last);
+}
+
+static ssize_t stage_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct mk1 *fp = mk1_from_dev(dev);
+
+	guard(mutex)(&fp->lock);
+	return sysfs_emit(buf, "%s\n", fp->stage_shown < 0 ? "" : mk1_stages[fp->stage_shown].name);
+}
+
+static ssize_t mic_muted_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct mk1 *fp = mk1_from_dev(dev);
+
+	return sysfs_emit(buf, "%d\n", READ_ONCE(fp->mic_muted));
+}
+
 static DEVICE_ATTR_RW(pattern);
 static DEVICE_ATTR_RO(patterns);
 static DEVICE_ATTR_RW(pattern_color);
@@ -1769,15 +1909,18 @@ static DEVICE_ATTR_RW(pattern_color2);
 static DEVICE_ATTR_RW(pattern_brightness);
 static DEVICE_ATTR_RW(pattern_value);
 static DEVICE_ATTR_RW(pattern_period_ms);
-static DEVICE_ATTR_WO(eyes);
-static DEVICE_ATTR_WO(pixel);
+static DEVICE_ATTR_RW(eyes);
+static DEVICE_ATTR_RW(pixel);
 static DEVICE_ATTR_RW(mouth);
 static DEVICE_ATTR_RW(mouth_text);
-static DEVICE_ATTR_WO(mouth_icon);
+static DEVICE_ATTR_RW(mouth_icon);
 static DEVICE_ATTR_RO(event);
 static DEVICE_ATTR_WO(reset);
 static DEVICE_ATTR_RO(firmware);
 static DEVICE_ATTR_RO(capabilities);
+static DEVICE_ATTR_RO(asleep);
+static DEVICE_ATTR_RO(mic_muted);
+static DEVICE_ATTR_RO(frame);
 static DEVICE_ATTR_RW(mouth_lips);
 static DEVICE_ATTR_RW(mouth_speed);
 static DEVICE_ATTR_RW(mouth_frame);
@@ -1785,10 +1928,10 @@ static DEVICE_ATTR_RW(mouth_anim);
 static DEVICE_ATTR_RO(mouth_anims);
 static DEVICE_ATTR_RW(mouth_anim_period_ms);
 static DEVICE_ATTR_RW(mouth_anim_rule);
-static DEVICE_ATTR_WO(mouth_viseme);
+static DEVICE_ATTR_RW(mouth_viseme);
 static DEVICE_ATTR_RW(stats);
-static DEVICE_ATTR_WO(raw);
-static DEVICE_ATTR_WO(stage);
+static DEVICE_ATTR_RW(raw);
+static DEVICE_ATTR_RW(stage);
 
 static struct attribute *mk1_attrs[] = {
 	&dev_attr_pattern.attr,
@@ -1807,6 +1950,9 @@ static struct attribute *mk1_attrs[] = {
 	&dev_attr_reset.attr,
 	&dev_attr_firmware.attr,
 	&dev_attr_capabilities.attr,
+	&dev_attr_asleep.attr,
+	&dev_attr_mic_muted.attr,
+	&dev_attr_frame.attr,
 	&dev_attr_mouth_lips.attr,
 	&dev_attr_mouth_speed.attr,
 	&dev_attr_mouth_frame.attr,
@@ -1839,6 +1985,53 @@ static const struct attribute_group mk1_group = {
 };
 __ATTRIBUTE_GROUPS(mk1);
 
+static const struct {
+	const char *line;
+	unsigned int code;
+} mk1_keys[] = {
+	{ "mycroft.stop", KEY_VOICECOMMAND },
+	{ "volume.up", KEY_VOLUMEUP },
+	{ "volume.down", KEY_VOLUMEDOWN },
+	{ "mic.mute.toggle", KEY_MICMUTE },
+	{ "unit.shutdown", KEY_POWER },
+	{ "unit.reboot", KEY_RESTART },
+	{ "unit.setwifi", KEY_WPS_BUTTON },
+};
+
+/*
+ * A uevent allocates memory, so the work sends it. A full queue drops the newest
+ * line, and so does a line with bytes that are not printable ASCII: line noise at a baud change.
+ */
+static void mk1_queue_uevent(struct mk1 *fp, const char *line)
+{
+	if (fp->uev_len == UEVENT_QUEUE)
+		return;
+	for (const char *c = line; *c; c++)
+		if (*c < 0x20 || *c > 0x7e)
+			return;
+	strscpy(fp->uev[(fp->uev_head + fp->uev_len++) % UEVENT_QUEUE], line, LINE_MAX);
+	schedule_work(&fp->uevent_work);
+}
+
+/* Every firmware event line becomes a uevent with MARK1_EVENT=<line>, for udev rules. */
+static void mk1_uevent_frame(struct work_struct *work)
+{
+	struct mk1 *fp = container_of(work, struct mk1, uevent_work);
+	char env[LINE_MAX + 16];
+	char *envp[] = { env, NULL };
+
+	for (;;) {
+		scoped_guard(spinlock_irqsave, &fp->rx_lock) {
+			if (!fp->uev_len)
+				return;
+			snprintf(env, sizeof(env), "MARK1_EVENT=%s", fp->uev[fp->uev_head]);
+			fp->uev_head = (fp->uev_head + 1) % UEVENT_QUEUE;
+			fp->uev_len--;
+		}
+		kobject_uevent_env(&fp->serdev->dev.kobj, KOBJ_CHANGE, envp);
+	}
+}
+
 /* One line from the firmware, without the line end. Called with fp->rx_lock held. */
 static bool mk1_line(struct mk1 *fp, const char *line)
 {
@@ -1853,29 +2046,26 @@ static bool mk1_line(struct mk1 *fp, const char *line)
 		complete(&fp->answer_done);
 		return false;
 	}
-	if (!strcmp(line, "mycroft.stop")) {
-		input_report_key(fp->input, BTN_0, 1);
-		input_sync(fp->input);
-		input_report_key(fp->input, BTN_0, 0);
-		input_sync(fp->input);
-	} else if (!strcmp(line, "volume.up")) {
-		input_report_rel(fp->input, REL_DIAL, 1);
-		input_sync(fp->input);
-	} else if (!strcmp(line, "volume.down")) {
-		input_report_rel(fp->input, REL_DIAL, -1);
-		input_sync(fp->input);
-	} else if (!strcmp(line, "mic.mute.toggle")) {
-		input_report_key(fp->input, KEY_MICMUTE, 1);
-		input_sync(fp->input);
-		input_report_key(fp->input, KEY_MICMUTE, 0);
-		input_sync(fp->input);
+	if (!strcmp(line, "mic.mute.toggle"))
+		WRITE_ONCE(fp->mic_muted, !fp->mic_muted);
+	if (!strcmp(line, "face.asleep")) {
+		WRITE_ONCE(fp->asleep, true);
+		WRITE_ONCE(fp->eyes_asleep, true);
 	} else if (str_has_prefix(line, VERSION_PREFIX)) {
 		strscpy(fp->version, line + strlen(VERSION_PREFIX));
 		/* the boot banner ends in " - Connected" */
 		strreplace(fp->version, ' ', '\0');
 		complete(&fp->version_done);
 	}
+	for (size_t i = 0; i < ARRAY_SIZE(mk1_keys); i++)
+		if (!strcmp(line, mk1_keys[i].line)) {
+			input_report_key(fp->input, mk1_keys[i].code, 1);
+			input_sync(fp->input);
+			input_report_key(fp->input, mk1_keys[i].code, 0);
+			input_sync(fp->input);
+		}
 	strscpy(fp->event, line);
+	mk1_queue_uevent(fp, line);
 	return true;
 }
 
@@ -1987,6 +2177,8 @@ static int mk1_detect(struct mk1 *fp, unsigned int stock_baud)
 	fp->fw = &fw_stock;
 	fp->quiet = false;
 	fp->sent_valid = false;
+	strscpy(fp->fw_eyes, "default");
+	WRITE_ONCE(fp->eyes_asleep, false);
 	fp->eyes_open = false;
 	fp->fade_ms = 0;
 	if (fp->baud != stock_baud) {
@@ -2131,7 +2323,8 @@ static int mk1_boot_mouth(struct mk1 *fp)
 	return mk1_start_mouth_anim(fp, anim);
 }
 
-static void mk1_cancel_works(void *data)
+/* These works write to the UART, so they stop before it closes. */
+static void mk1_cancel_tx_works(void *data)
 {
 	struct mk1 *fp = data;
 
@@ -2139,6 +2332,14 @@ static void mk1_cancel_works(void *data)
 	cancel_delayed_work_sync(&fp->pattern_work);
 	cancel_delayed_work_sync(&fp->mouth_work);
 	cancel_delayed_work_sync(&fp->keepalive_work);
+}
+
+/* Only the receive path queues this work, and it stops when the UART closes. */
+static void mk1_cancel_uevent(void *data)
+{
+	struct mk1 *fp = data;
+
+	cancel_work_sync(&fp->uevent_work);
 }
 
 static int mk1_probe(struct serdev_device *serdev)
@@ -2154,6 +2355,7 @@ static int mk1_probe(struct serdev_device *serdev)
 	fp->serdev = serdev;
 	mutex_init(&fp->lock);
 	spin_lock_init(&fp->rx_lock);
+	INIT_WORK(&fp->uevent_work, mk1_uevent_frame);
 	INIT_DELAYED_WORK(&fp->pattern_work, mk1_pattern_frame);
 	INIT_DELAYED_WORK(&fp->keepalive_work, mk1_keepalive);
 	INIT_DELAYED_WORK(&fp->mouth_work, mk1_mouth_frame);
@@ -2175,9 +2377,8 @@ static int mk1_probe(struct serdev_device *serdev)
 	fp->input->name = "Mycroft Mark 1 faceplate";
 	fp->input->phys = "mark1-faceplate/input0";
 	fp->input->id.bustype = BUS_RS232;
-	input_set_capability(fp->input, EV_KEY, BTN_0);
-	input_set_capability(fp->input, EV_KEY, KEY_MICMUTE);
-	input_set_capability(fp->input, EV_REL, REL_DIAL);
+	for (size_t i = 0; i < ARRAY_SIZE(mk1_keys); i++)
+		input_set_capability(fp->input, EV_KEY, mk1_keys[i].code);
 	ret = input_register_device(fp->input);
 	if (ret)
 		return ret;
@@ -2188,11 +2389,18 @@ static int mk1_probe(struct serdev_device *serdev)
 	if (IS_ERR(fp->reset_gpio))
 		return dev_err_probe(dev, PTR_ERR(fp->reset_gpio), "reset GPIO\n");
 	serdev_device_set_client_ops(serdev, &mk1_serdev_ops);
+	/*
+	 * devm actions run in reverse order: this one runs after the UART
+	 * closes, when no received line can queue the work, and before fp is freed.
+	 */
+	ret = devm_add_action_or_reset(dev, mk1_cancel_uevent, fp);
+	if (ret)
+		return ret;
 	ret = devm_serdev_device_open(dev, serdev);
 	if (ret)
 		return dev_err_probe(dev, ret, "cannot open the UART\n");
-	/* devm runs it before the UART closes and before fp is freed */
-	ret = devm_add_action_or_reset(dev, mk1_cancel_works, fp);
+	/* this one runs before the UART closes */
+	ret = devm_add_action_or_reset(dev, mk1_cancel_tx_works, fp);
 	if (ret)
 		return ret;
 	fp->baud = serdev_device_set_baudrate(serdev, speed);

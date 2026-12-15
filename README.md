@@ -15,7 +15,7 @@ The driver gives:
 
 - The LED pattern API of `leds-sj201` for the eyes, with the same pattern names.
 - Mouth control: firmware modes, text, icons, visemes, a 32x8 framebuffer and mouth animations.
-- An input device for the button (`BTN_0`) and the encoder (`REL_DIAL`).
+- An input device with standard keys for the knob and the menu items, and a uevent for each firmware event.
 - A boot face at probe, boot stage faces and a goodbye face at shutdown.
 - The WM8731 codec as ALSA card 0, with the controls `Master`, `Capture`, `Hum Filter` and `Voice Band`.
 

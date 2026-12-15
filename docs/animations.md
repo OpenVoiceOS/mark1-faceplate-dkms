@@ -32,7 +32,7 @@ The driver sends a picture only when it differs from the picture on the mouth. I
 
 `echo heart > mouth_icon` shows a 32x8 icon from the table: `music plus heart hollow_heart skull dead_fish info arrow_left warning cross space_invader1 space_invader2 space_invader3 space_invader4 boat sunny partly_cloudy cloudy light_rain rain storm snow wind`.
 
-`mouth_icon` also takes a firmware icon string of any length. See [patterns.md](patterns.md).
+`mouth_icon` also takes a firmware icon string of at most 95 characters. See [patterns.md](patterns.md).
 
 ## Animations
 
