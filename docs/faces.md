@@ -21,7 +21,7 @@ The driver draws every face from probe to power-off. A systemd unit only tells t
 | userspace writes a pattern or a mouth | as written | as written |
 | kernel shutdown, reboot or power-off | `solid` ffa000, brightness 255 to 20 in 10 steps of 0.2 s, then `off` | text `bye`, then `mouth.reset` |
 
-The write-only attribute `stage` takes `local-fs`, `sysinit`, `basic`, `network-online`, `multi-user` or `ready`. The driver queues the stages. Each stage stays on screen for at least 1.5 s, and the face only moves forward: a write of an earlier stage has no effect. The driver changes the face only while the pattern is `breathe` or `progress`. When OVOS has set another pattern, a stage leaves the face alone.
+The attribute `stage` takes `local-fs`, `sysinit`, `basic`, `network-online`, `multi-user` or `ready`. A read gives the stage on screen. The driver queues the stages. Each stage stays on screen for at least 1.5 s, and the face only moves forward: a write of an earlier stage has no effect. The driver changes the face only while the pattern is `breathe` or `progress`. When OVOS has set another pattern, a stage leaves the face alone.
 
 The template unit `mark1-stage@.service` writes its instance name to `/sys/bus/serial/devices/serial0-0/stage` after the target of the same name. `install.sh` makes each target want its instance. `mark1-stage-ready.service` writes `ready` after `multi-user.target`. The driver and these units need only the OS. A program such as ovos-PHAL-plugin-mk1 can change the face after boot, but the boot faces do not need it. Set `boot_animation=0` to start with a dark face.
 

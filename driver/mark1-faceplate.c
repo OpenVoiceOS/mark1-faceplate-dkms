@@ -283,7 +283,7 @@ struct mk1 {
 	bool sent_valid;
 	char fw_eyes[48];		/* the last command of the firmware animation while sent_valid is false */
 	char eyes_last[24];		/* the last accepted write to eyes */
-	char mouth_icon_last[TEXT_MAX + 1];
+	char mouth_icon_last[CMD_MAX];
 	int viseme_last;
 	char raw_last[CMD_MAX];
 	bool mic_muted;			/* flipped by each mic.mute.toggle since probe */
@@ -813,16 +813,19 @@ static int mk1_native(struct mk1 *fp)
 		if (!ret)
 			ret = mk1_sendf(fp, fp->fw->set_all_ms, "eyes.color=%u", rgb);
 		snprintf(anim, sizeof(anim), "fade %u", fp->fade_ms);
-		for (int i = 0; i < NUM_PIXELS; i++)
-			fp->sent[i] = rgb;
 		break;
 	default:
 		return 0;
 	}
 	/* the next rendered pattern starts with eyes.off */
 	fp->sent_valid = false;
+	if (ret)
+		return ret;
+	if (fp->pattern == PAT_SOLID)
+		for (int i = 0; i < NUM_PIXELS; i++)
+			fp->sent[i] = rgb;
 	strscpy(fp->fw_eyes, anim);
-	return ret ?: 1;
+	return 1;
 }
 
 /* Called with fp->lock held. A running work instance rechecks the pattern under the lock. */
@@ -1281,9 +1284,11 @@ static ssize_t eyes_store(struct device *dev, struct device_attribute *attr,
 	if (!ret)
 		strscpy(fp->eyes_last, in);
 	fp->sent_valid = false;
+	if (ret)
+		return ret;
 	strscpy(fp->fw_eyes, fp->eyes_last);
 	fp->eyes_open = open_end;
-	return ret ?: count;
+	return count;
 }
 
 /* "<index> <RRGGBB>": one pixel, 0..23. The pattern becomes "off" and the other pixels keep their colour. */
@@ -1375,7 +1380,7 @@ static ssize_t mouth_text_store(struct device *dev, struct device_attribute *att
 }
 
 /*
- * An icon name from the table, or a firmware icon string of any length. The
+ * An icon name from the table, or a firmware icon string of at most CMD_MAX - 1 characters. The
  * driver draws the icon into mouth_fb and sends the whole mouth.
  */
 static ssize_t mouth_icon_store(struct device *dev, struct device_attribute *attr,
@@ -1389,6 +1394,8 @@ static ssize_t mouth_icon_store(struct device *dev, struct device_attribute *att
 
 	if (len && buf[len - 1] == '\n')
 		len--;
+	if (len >= sizeof(fp->mouth_icon_last))
+		return -EINVAL;
 	icon = mk1_find_icon(buf, len);
 	guard(mutex)(&fp->lock);
 	if (icon) {
@@ -1404,7 +1411,7 @@ static ssize_t mouth_icon_store(struct device *dev, struct device_attribute *att
 	memcpy(fp->mouth_fb, fb, MOUTH_W);
 	ret = mk1_mouth_flush(fp);
 	if (!ret)
-		strscpy(fp->mouth_icon_last, buf, min(len + 1, sizeof(fp->mouth_icon_last)));
+		strscpy(fp->mouth_icon_last, buf, len + 1);
 	return ret ?: count;
 }
 
@@ -1651,16 +1658,19 @@ static ssize_t raw_store(struct device *dev, struct device_attribute *attr,
 		fp->pattern = PAT_OFF;
 		cancel_delayed_work(&fp->pattern_work);
 		fp->sent_valid = false;
-		strscpy(fp->fw_eyes, cmd + strlen("eyes."));
-		fp->eyes_open = false;
 	} else if (str_has_prefix(cmd, "mouth.")) {
 		mk1_mouth_release(fp);
 		fp->mouth_text[0] = 0;
 		fp->mouth_static = true;
 	}
 	ret = mk1_send(fp, cmd, fp->fw->set_all_ms);
-	if (!ret)
+	if (!ret) {
 		strscpy(fp->raw_last, cmd);
+		if (str_has_prefix(cmd, "eyes.")) {
+			strscpy(fp->fw_eyes, cmd + strlen("eyes."));
+			fp->eyes_open = false;
+		}
+	}
 	return ret ?: count;
 }
 
@@ -2168,6 +2178,7 @@ static int mk1_detect(struct mk1 *fp, unsigned int stock_baud)
 	fp->quiet = false;
 	fp->sent_valid = false;
 	strscpy(fp->fw_eyes, "default");
+	WRITE_ONCE(fp->eyes_asleep, false);
 	fp->eyes_open = false;
 	fp->fade_ms = 0;
 	if (fp->baud != stock_baud) {
@@ -2312,7 +2323,8 @@ static int mk1_boot_mouth(struct mk1 *fp)
 	return mk1_start_mouth_anim(fp, anim);
 }
 
-static void mk1_cancel_works(void *data)
+/* These works write to the UART, so they stop before it closes. */
+static void mk1_cancel_tx_works(void *data)
 {
 	struct mk1 *fp = data;
 
@@ -2320,6 +2332,13 @@ static void mk1_cancel_works(void *data)
 	cancel_delayed_work_sync(&fp->pattern_work);
 	cancel_delayed_work_sync(&fp->mouth_work);
 	cancel_delayed_work_sync(&fp->keepalive_work);
+}
+
+/* Only the receive path queues this work, and it stops when the UART closes. */
+static void mk1_cancel_uevent(void *data)
+{
+	struct mk1 *fp = data;
+
 	cancel_work_sync(&fp->uevent_work);
 }
 
@@ -2370,11 +2389,18 @@ static int mk1_probe(struct serdev_device *serdev)
 	if (IS_ERR(fp->reset_gpio))
 		return dev_err_probe(dev, PTR_ERR(fp->reset_gpio), "reset GPIO\n");
 	serdev_device_set_client_ops(serdev, &mk1_serdev_ops);
+	/*
+	 * devm actions run in reverse order: this one runs after the UART
+	 * closes, when no received line can queue the work, and before fp is freed.
+	 */
+	ret = devm_add_action_or_reset(dev, mk1_cancel_uevent, fp);
+	if (ret)
+		return ret;
 	ret = devm_serdev_device_open(dev, serdev);
 	if (ret)
 		return dev_err_probe(dev, ret, "cannot open the UART\n");
-	/* devm runs it before the UART closes and before fp is freed */
-	ret = devm_add_action_or_reset(dev, mk1_cancel_works, fp);
+	/* this one runs before the UART closes */
+	ret = devm_add_action_or_reset(dev, mk1_cancel_tx_works, fp);
 	if (ret)
 		return ret;
 	fp->baud = serdev_device_set_baudrate(serdev, speed);
