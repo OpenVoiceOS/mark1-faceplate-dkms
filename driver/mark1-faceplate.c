@@ -281,7 +281,12 @@ struct mk1 {
 	u32 ring[RING];			/* the rendered frame */
 	u32 sent[NUM_PIXELS];		/* what the eyes show */
 	bool sent_valid;
-	const char *fw_eyes;		/* what the firmware animates while sent_valid is false */
+	char fw_eyes[48];		/* the last command of the firmware animation while sent_valid is false */
+	char eyes_last[24];		/* the last accepted write to eyes */
+	char mouth_icon_last[TEXT_MAX + 1];
+	int viseme_last;
+	char raw_last[CMD_MAX];
+	bool mic_muted;			/* flipped by each mic.mute.toggle since probe */
 	bool asleep;			/* the firmware said face.asleep and no command has woken it */
 	bool eyes_asleep;		/* the eyes show the dim sleep pulse */
 	unsigned int next_pixel;	/* round-robin start of the eyes.set scan */
@@ -728,7 +733,7 @@ static int mk1_flush_frame(struct mk1 *fp)
 		for (int i = 0; i < NUM_PIXELS; i++)
 			fp->sent[i] = fp->ring[0];
 		fp->sent_valid = true;
-		fp->fw_eyes = NULL;
+		fp->fw_eyes[0] = 0;
 		return 0;
 	}
 
@@ -750,7 +755,7 @@ static int mk1_flush_frame(struct mk1 *fp)
 	}
 	if (n == NUM_PIXELS) {
 		fp->sent_valid = true;
-		fp->fw_eyes = NULL;
+		fp->fw_eyes[0] = 0;
 	}
 	if (sent)
 		fp->stats.eye_frames++;
@@ -776,7 +781,7 @@ static int mk1_native(struct mk1 *fp)
 {
 	u32 caps = fp->fw->caps;
 	u32 rgb = mk1_scale(fp->color, 255, fp->brightness);
-	const char *anim;
+	char anim[sizeof(((struct mk1 *)0)->fw_eyes)];
 	u32 fade;
 	int ret;
 
@@ -786,13 +791,13 @@ static int mk1_native(struct mk1 *fp)
 		if (!(caps & CAP_PULSE))
 			return 0;
 		ret = mk1_sendf(fp, 0, "eyes.pulse=%u,%u", rgb, fp->period_ms);
-		anim = "pulse";
+		snprintf(anim, sizeof(anim), "pulse 0x%06X %u", rgb, fp->period_ms);
 		break;
 	case PAT_STROBE:
 		if (!(caps & CAP_FLASH))
 			return 0;
 		ret = mk1_sendf(fp, 0, "eyes.flash=%u,%u", rgb, fp->period_ms / 2);
-		anim = "flash";
+		snprintf(anim, sizeof(anim), "flash 0x%06X %u", rgb, fp->period_ms / 2);
 		break;
 	case PAT_SOLID:
 		if (!(caps & CAP_FADE))
@@ -807,14 +812,16 @@ static int mk1_native(struct mk1 *fp)
 		}
 		if (!ret)
 			ret = mk1_sendf(fp, fp->fw->set_all_ms, "eyes.color=%u", rgb);
-		anim = "fade";
+		snprintf(anim, sizeof(anim), "fade %u", fp->fade_ms);
+		for (int i = 0; i < NUM_PIXELS; i++)
+			fp->sent[i] = rgb;
 		break;
 	default:
 		return 0;
 	}
 	/* the next rendered pattern starts with eyes.off */
 	fp->sent_valid = false;
-	fp->fw_eyes = anim;
+	strscpy(fp->fw_eyes, anim);
 	return ret ?: 1;
 }
 
@@ -862,7 +869,7 @@ static int mk1_take_eyes(struct mk1 *fp)
 		return 0;
 	memset(fp->sent, 0, sizeof(fp->sent));
 	fp->sent_valid = true;
-	fp->fw_eyes = NULL;
+	fp->fw_eyes[0] = 0;
 	fp->eyes_open = false;
 	return mk1_send(fp, "eyes.off", fp->fw->set_all_ms);
 }
@@ -1225,7 +1232,7 @@ static ssize_t eyes_store(struct device *dev, struct device_attribute *attr,
 {
 	static const char * const anims[] = { "blink", "narrow", "widen", "look", "unlook" };
 	struct mk1 *fp = mk1_from_dev(dev);
-	char tmp[24], cmd[32];
+	char tmp[24], in[24], cmd[32];
 	char *s, *name;
 	bool open_end;
 	u32 n = 0;
@@ -1236,6 +1243,7 @@ static ssize_t eyes_store(struct device *dev, struct device_attribute *attr,
 	memcpy(tmp, buf, count);
 	tmp[count] = 0;
 	s = strim(tmp);
+	strscpy(in, s);
 	name = strsep(&s, " ");
 	open_end = match_string(anims, ARRAY_SIZE(anims), name) >= 0;
 	if (open_end) {
@@ -1270,8 +1278,10 @@ static ssize_t eyes_store(struct device *dev, struct device_attribute *attr,
 	if (!ret)
 		ret = mk1_send(fp, cmd, fp->fw->set_all_ms);
 	/* The firmware redraws the eyes on its own. */
+	if (!ret)
+		strscpy(fp->eyes_last, in);
 	fp->sent_valid = false;
-	fp->fw_eyes = name;
+	strscpy(fp->fw_eyes, fp->eyes_last);
 	fp->eyes_open = open_end;
 	return ret ?: count;
 }
@@ -1392,7 +1402,10 @@ static ssize_t mouth_icon_store(struct device *dev, struct device_attribute *att
 	mk1_mouth_release(fp);
 	fp->mouth_text[0] = 0;
 	memcpy(fp->mouth_fb, fb, MOUTH_W);
-	return mk1_mouth_flush(fp) ?: count;
+	ret = mk1_mouth_flush(fp);
+	if (!ret)
+		strscpy(fp->mouth_icon_last, buf, min(len + 1, sizeof(fp->mouth_icon_last)));
+	return ret ?: count;
 }
 
 static ssize_t event_show(struct device *dev, struct device_attribute *attr, char *buf)
@@ -1410,20 +1423,28 @@ static ssize_t asleep_show(struct device *dev, struct device_attribute *attr, ch
 	return sysfs_emit(buf, "%d\n", READ_ONCE(fp->asleep));
 }
 
+/* Called with fp->lock held. */
+static int mk1_emit_pixels(struct mk1 *fp, char *buf)
+{
+	int len = 0;
+
+	for (int i = 0; i < NUM_PIXELS; i++)
+		len += sysfs_emit_at(buf, len, "%s%06X", i ? " " : "", fp->sent[i]);
+	return len + sysfs_emit_at(buf, len, "\n");
+}
+
 /* One RRGGBB per pixel. A second line names the firmware animation when the colours are not known. */
 static ssize_t frame_show(struct device *dev, struct device_attribute *attr, char *buf)
 {
 	struct mk1 *fp = mk1_from_dev(dev);
-	const char *anim;
-	int len = 0;
+	int len;
 
 	guard(mutex)(&fp->lock);
-	for (int i = 0; i < NUM_PIXELS; i++)
-		len += sysfs_emit_at(buf, len, "%s%06X", i ? " " : "", fp->sent[i]);
-	len += sysfs_emit_at(buf, len, "\n");
-	anim = READ_ONCE(fp->eyes_asleep) ? "asleep" : fp->fw_eyes;
-	if (anim)
-		len += sysfs_emit_at(buf, len, "firmware %s\n", anim);
+	len = mk1_emit_pixels(fp, buf);
+	if (READ_ONCE(fp->eyes_asleep))
+		len += sysfs_emit_at(buf, len, "firmware asleep\n");
+	else if (fp->fw_eyes[0])
+		len += sysfs_emit_at(buf, len, "firmware %s\n", fp->fw_eyes);
 	return len;
 }
 
@@ -1569,7 +1590,10 @@ static ssize_t mouth_viseme_store(struct device *dev, struct device_attribute *a
 			return ret;
 		fp->mouth_static = false;
 	}
-	return mk1_sendf(fp, 0, "mouth.viseme=%u", v) ?: count;
+	ret = mk1_sendf(fp, 0, "mouth.viseme=%u", v);
+	if (!ret)
+		fp->viseme_last = v;
+	return ret ?: count;
 }
 
 static ssize_t stats_show(struct device *dev, struct device_attribute *attr, char *buf)
@@ -1608,6 +1632,7 @@ static ssize_t raw_store(struct device *dev, struct device_attribute *attr,
 	struct mk1 *fp = mk1_from_dev(dev);
 	char cmd[CMD_MAX];
 	size_t len = count;
+	int ret;
 
 	if (len && buf[len - 1] == '\n')
 		len--;
@@ -1626,14 +1651,17 @@ static ssize_t raw_store(struct device *dev, struct device_attribute *attr,
 		fp->pattern = PAT_OFF;
 		cancel_delayed_work(&fp->pattern_work);
 		fp->sent_valid = false;
-		fp->fw_eyes = "raw";
+		strscpy(fp->fw_eyes, cmd + strlen("eyes."));
 		fp->eyes_open = false;
 	} else if (str_has_prefix(cmd, "mouth.")) {
 		mk1_mouth_release(fp);
 		fp->mouth_text[0] = 0;
 		fp->mouth_static = true;
 	}
-	return mk1_send(fp, cmd, fp->fw->set_all_ms) ?: count;
+	ret = mk1_send(fp, cmd, fp->fw->set_all_ms);
+	if (!ret)
+		strscpy(fp->raw_last, cmd);
+	return ret ?: count;
 }
 
 static int mk1_detect(struct mk1 *fp, unsigned int stock_baud);
@@ -1809,6 +1837,61 @@ static ssize_t stage_store(struct device *dev, struct device_attribute *attr,
 	return count;
 }
 
+static ssize_t eyes_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct mk1 *fp = mk1_from_dev(dev);
+
+	guard(mutex)(&fp->lock);
+	return sysfs_emit(buf, "%s\n", fp->eyes_last);
+}
+
+static ssize_t pixel_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct mk1 *fp = mk1_from_dev(dev);
+
+	guard(mutex)(&fp->lock);
+	return mk1_emit_pixels(fp, buf);
+}
+
+static ssize_t mouth_icon_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct mk1 *fp = mk1_from_dev(dev);
+
+	guard(mutex)(&fp->lock);
+	return sysfs_emit(buf, "%s\n", fp->mouth_icon_last);
+}
+
+static ssize_t mouth_viseme_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct mk1 *fp = mk1_from_dev(dev);
+
+	guard(mutex)(&fp->lock);
+	return sysfs_emit(buf, "%d\n", fp->viseme_last);
+}
+
+static ssize_t raw_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct mk1 *fp = mk1_from_dev(dev);
+
+	guard(mutex)(&fp->lock);
+	return sysfs_emit(buf, "%s\n", fp->raw_last);
+}
+
+static ssize_t stage_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct mk1 *fp = mk1_from_dev(dev);
+
+	guard(mutex)(&fp->lock);
+	return sysfs_emit(buf, "%s\n", fp->stage_shown < 0 ? "" : mk1_stages[fp->stage_shown].name);
+}
+
+static ssize_t mic_muted_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct mk1 *fp = mk1_from_dev(dev);
+
+	return sysfs_emit(buf, "%d\n", READ_ONCE(fp->mic_muted));
+}
+
 static DEVICE_ATTR_RW(pattern);
 static DEVICE_ATTR_RO(patterns);
 static DEVICE_ATTR_RW(pattern_color);
@@ -1816,16 +1899,17 @@ static DEVICE_ATTR_RW(pattern_color2);
 static DEVICE_ATTR_RW(pattern_brightness);
 static DEVICE_ATTR_RW(pattern_value);
 static DEVICE_ATTR_RW(pattern_period_ms);
-static DEVICE_ATTR_WO(eyes);
-static DEVICE_ATTR_WO(pixel);
+static DEVICE_ATTR_RW(eyes);
+static DEVICE_ATTR_RW(pixel);
 static DEVICE_ATTR_RW(mouth);
 static DEVICE_ATTR_RW(mouth_text);
-static DEVICE_ATTR_WO(mouth_icon);
+static DEVICE_ATTR_RW(mouth_icon);
 static DEVICE_ATTR_RO(event);
 static DEVICE_ATTR_WO(reset);
 static DEVICE_ATTR_RO(firmware);
 static DEVICE_ATTR_RO(capabilities);
 static DEVICE_ATTR_RO(asleep);
+static DEVICE_ATTR_RO(mic_muted);
 static DEVICE_ATTR_RO(frame);
 static DEVICE_ATTR_RW(mouth_lips);
 static DEVICE_ATTR_RW(mouth_speed);
@@ -1834,10 +1918,10 @@ static DEVICE_ATTR_RW(mouth_anim);
 static DEVICE_ATTR_RO(mouth_anims);
 static DEVICE_ATTR_RW(mouth_anim_period_ms);
 static DEVICE_ATTR_RW(mouth_anim_rule);
-static DEVICE_ATTR_WO(mouth_viseme);
+static DEVICE_ATTR_RW(mouth_viseme);
 static DEVICE_ATTR_RW(stats);
-static DEVICE_ATTR_WO(raw);
-static DEVICE_ATTR_WO(stage);
+static DEVICE_ATTR_RW(raw);
+static DEVICE_ATTR_RW(stage);
 
 static struct attribute *mk1_attrs[] = {
 	&dev_attr_pattern.attr,
@@ -1857,6 +1941,7 @@ static struct attribute *mk1_attrs[] = {
 	&dev_attr_firmware.attr,
 	&dev_attr_capabilities.attr,
 	&dev_attr_asleep.attr,
+	&dev_attr_mic_muted.attr,
 	&dev_attr_frame.attr,
 	&dev_attr_mouth_lips.attr,
 	&dev_attr_mouth_speed.attr,
@@ -1903,11 +1988,17 @@ static const struct {
 	{ "unit.setwifi", KEY_WPS_BUTTON },
 };
 
-/* A uevent allocates memory, so the work sends it. A full queue drops the newest line. */
+/*
+ * A uevent allocates memory, so the work sends it. A full queue drops the newest
+ * line, and so does a line with bytes that are not printable ASCII: line noise at a baud change.
+ */
 static void mk1_queue_uevent(struct mk1 *fp, const char *line)
 {
 	if (fp->uev_len == UEVENT_QUEUE)
 		return;
+	for (const char *c = line; *c; c++)
+		if (*c < 0x20 || *c > 0x7e)
+			return;
 	strscpy(fp->uev[(fp->uev_head + fp->uev_len++) % UEVENT_QUEUE], line, LINE_MAX);
 	schedule_work(&fp->uevent_work);
 }
@@ -1945,6 +2036,8 @@ static bool mk1_line(struct mk1 *fp, const char *line)
 		complete(&fp->answer_done);
 		return false;
 	}
+	if (!strcmp(line, "mic.mute.toggle"))
+		WRITE_ONCE(fp->mic_muted, !fp->mic_muted);
 	if (!strcmp(line, "face.asleep")) {
 		WRITE_ONCE(fp->asleep, true);
 		WRITE_ONCE(fp->eyes_asleep, true);
@@ -2074,7 +2167,7 @@ static int mk1_detect(struct mk1 *fp, unsigned int stock_baud)
 	fp->fw = &fw_stock;
 	fp->quiet = false;
 	fp->sent_valid = false;
-	fp->fw_eyes = "default";
+	strscpy(fp->fw_eyes, "default");
 	fp->eyes_open = false;
 	fp->fade_ms = 0;
 	if (fp->baud != stock_baud) {
